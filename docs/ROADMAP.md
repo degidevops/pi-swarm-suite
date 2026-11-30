@@ -1,7 +1,7 @@
 # Roadmap
 
 ## Verification status (be honest about this)
-- Typecheck clean; 152 tests pass (unit, real-git worktree/merge/conflict flows, and end-to-end runs against a scripted fake `pi` that speaks pi's documented JSON and RPC protocols).
+- Typecheck clean; the suite is green in CI (unit, real-git worktree/merge/queue flows, end-to-end runs against a scripted fake `pi` that speaks pi's documented JSON and RPC protocols, scheduler/ledger/wake regression tests; tmux-real runs when tmux is installed).
 - Loads in real pi (v1.6.0) in all three roles (parent, teammate child, plain child) and `/swarm` is exposed in real `pi --mode rpc`.
 - **Real-model shakedown:** verified against `nvidia/nemotron-3.5-super-vl-120b-a12b` via `pi install ./`. `swarm_delegate`, `swarm_team action=create`, `swarm_team action=run`, git worktrees/commits/merges all work end-to-end with real model traffic.
 
@@ -30,6 +30,27 @@
 12. ✅ **Lead-built project roles** — `swarm_agent` (define/list/examples/remove → `<project>/.pi/agents`), `customRolesOnly` (default true: built-ins and global agents are examples, refused by `Runtime.resolveAgent`), inline `role`/`tools` on `swarm_delegate`, agent files re-read on every resolve. Docs: `docs/CUSTOM-AGENTS.md`. Not yet verified with a real model (does the lead call `swarm_agent` before delegating?): run `scripts/realtest-toolchoice.mjs`.
 10. ⬜ **Windows** support (gates use the shell; worktree paths untested).
 11. ⬜ **Publish**: repository URL (done — https://github.com/degidevops/pi-swarm-suite.git), `pi-package` listing, semver policy, pin minimum pi version after real-model tests.
+
+## Done in v0.7.0 (integrity/resource guards — see `docs/AUDIT-0.6.md`)
+1. ✅ **Merge queue** (F-1, F-9) — integration branch, per-branch gates with rollback, no `--theirs`, honest outcomes, user branch updated only at the end; `safeDeleteBranch` never destroys unmerged work.
+2. ✅ **Fail-closed review** (F-2) — `reviewPolicy: "strict"` default, read-only reviewer, review-dirty check, last-mile gate after postHooks.
+3. ✅ **Scope honesty** (F-3) — scoped tasks require worktrees; pre-commit scope re-check; `scopeAllow` exemptions.
+4. ✅ **Persistent ledger + tiered budgets** (F-4) — `.pi/swarm/ledger.jsonl`, token budget, `perTask` usd/tokens/turns/wallSec, doctor warning for zero-cost providers.
+5. ✅ **Global scheduler** (F-5) — one semaphore across all modes, queued teammates instead of dropped, `N queued` in status, cross-session team lock.
+6. ✅ **Wake control** (N-3) — `wake.maxPerMate`/`cooldownSec`, suppression alert, read-only wake turns + post-wake dirty check.
+7. ✅ **Stale abort timer** (N-1) — abort only reaps the turn it targeted.
+8. ✅ **Doc drift** (F-8) — README/ROADMAP synced, hardcoded test counts removed, `docs/AUDIT-0.6.md` added.
+
+## Open (v0.8+ candidates, roughly in order)
+1. ⬜ **Resident hygiene** (N-2) — `resident: { maxTasks, maxTokens, recycleOn }` with a handover summary instead of unbounded context; session per turn for `/swarm tail` (N-4).
+2. ⬜ **Uniform guarantees across modes** (F-6) — `verify: { gates, reviewer, scope }` for delegate/workflow; workflow journal keys include repo state; `onFanoutFailure` policy.
+3. ⬜ **Worktree bootstrap** (F-7, N-5) — `worktreeSetup` link/copy/run, worktree root outside the repo, `cleanIgnored`.
+4. ⬜ **Sandbox & env allowlist** (I) — env allowlist, tool ceiling per role, path jail for child tools, secret scan on diff, optional bwrap/firejail/docker with honest `doctor` reporting.
+5. ⬜ **Provider backoff** (E follow-up) — per-provider limits, 429/5xx exponential backoff with jitter.
+6. ⬜ **Budget reservation** (D follow-up) — estimate before launch from the ledger's own history.
+7. ⬜ **Merge bisect** — when an integration gate fails after N branches, bisect the queue.
+8. ⬜ **Wake for taskless teammates** — wake currently requires an existing resident.
+9. ⬜ **Evidence ledger** (differentiator) — machine-checkable proof per task (gate commands, exit codes, diff hash, reviewer verdict + model) rendered in `/swarm tasks`.
 
 ## Deliberately not built
 - Arbitrary-code workflow scripts (like `.dwf.ts`): workflows are declarative JSON so a model-written plan cannot execute code. Revisit only with sandboxing.

@@ -1,5 +1,7 @@
 # pi-swarm-suite
 
+[![check](https://github.com/degidevops/pi-swarm-suite/actions/workflows/check.yml/badge.svg)](https://github.com/degidevops/pi-swarm-suite/actions/workflows/check.yml)
+
 One pi extension that replaces a stack of swarm packages (and their tool/skill collisions) with three modes on a shared runtime plus a role builder (`swarm_agent`), modelled on Claude Code's subagents, agent teams and dynamic workflows, plus a few things Claude Code does not do.
 
 | Tool | Claude Code analogue | Use for |
@@ -30,7 +32,14 @@ swarm_agent({ action: "define", name: "db-auditor", description: "Audits SQL mig
 
 Note: the example "read-only" roles include `bash`, which can write; omit it for a hard guarantee. Full reference: [docs/CUSTOM-AGENTS.md](docs/CUSTOM-AGENTS.md).
 
-## What's implemented (v0.3.0)
+## What's implemented (v0.7.0)
+
+**Integrity guards (v0.7.0):** the merge queue replaces `--theirs` conflict resolution
+(`docs/AUDIT-0.6.md`); review is fail-closed (`reviewPolicy: "strict"` default, read-only
+reviewer, dirty check); file scopes are refused without worktrees instead of silently
+unenforced; budgets persist across restarts (`.pi/swarm/ledger.jsonl`) with a token budget
+and per-task limits; one global concurrency cap across all modes with queuing and a
+cross-session team lock; resident mail-wakes are capped and wake turns are read-only.
 
 **All three modes** — delegate, team, workflow — on one `Runtime` with shared ledger, concurrency, budget, abort, and live widget.
 
@@ -42,7 +51,7 @@ Note: the example "read-only" roles include `bash`, which can write; omit it for
 - `team_task_add` — teammates create new pending tasks; lead approves/revises plans
 - Pre/post-task hooks (`preHooks`/`postHooks` in `swarm.json`)
 - Per-agent cost breakdown (`/swarm cost`)
-- Conflict-resolution on merge (scratch worktree + `resolveWithTheirs`)
+- Merge queue on `/swarm merge` (integration branch, per-branch gates, honest outcomes, no `--theirs` auto-resolution)
 - Transcript persistence per task (JSONL under `.pi/swarm/teams/<team>/transcripts/`)
 - Session-persisted workers (`--session-dir`) with `/swarm tail <team> [taskId]`
 - Interactive dashboard (`/swarm board`) with worker list, cost breakdown, steer/abort keys
@@ -77,7 +86,7 @@ Teams behave like an organisation, not N isolated task runners:
 A teammate is now a **person, not a one-off job**: `swarm_team run` starts one long-lived pi per teammate (its own tmux window when tmux is on) and hands it tasks one after another in that same process. It remembers earlier tasks and decisions, keeps one working directory, and its window stays the same for the whole run.
 
 - **Per-task branches are unchanged.** Each teammate has a stable "home" worktree; every task is checked out there on its own branch (`swarm/<team>/<id>`, dependency branches merged in), so diffs, scope checks, gates, review and `/swarm merge` behave exactly as before. Home worktrees are removed when the run ends; task branches stay.
-- **Always reachable.** While the run is going, an idle teammate that receives a `question`, `blocker` or `review_request` is woken for one short turn to answer it, so `team_ask` works even between tasks. Other mail waits for the next task.
+- **Always reachable.** While the run is going, an idle teammate that receives a `question`, `blocker` or `review_request` is woken for one short turn to answer it, so `team_ask` works even between tasks. Other mail waits for the next task. Wakes are bounded (`wake: { maxPerMate, cooldownSec }`) and a wake turn runs read-only, so a question loop cannot burn the budget (and cannot edit files).
 - **Recovery.** If a resident dies, is stalled-killed or is aborted, the next task starts a fresh process automatically. Planning passes and independent reviews still run as separate one-shot workers (read-only tools / fresh eyes).
 - **Scope.** Residency lasts for one `run`; when the run ends the processes exit (windows stay open on a shell). A later `run` starts fresh processes (no cross-run memory yet).
 
@@ -161,9 +170,15 @@ Diagnose your environment any time with `/swarm doctor` (inside pi) or `node scr
 Other examples: `examples/workflow-audit.json` (fan-out audit with cold verify), `examples/trading-platform-AGENTS.md` (project rules template).
 
 ## Safety
-Agents never merge; you do (`/swarm merge`). Project config/agents load only in trusted projects. Workers inherit your credentials and file access: limit `tools:` per agent (reviewer/scout are read-only). Set `budgetUsd`; start with 2–4 workers. Headless workers auto-cancel extension dialogs, so extensions that ask for confirmation will be denied inside workers.
+Agents never merge; you do (`/swarm merge`). Project config/agents load only in trusted projects. Workers inherit your credentials and file access: limit `tools:` per agent (reviewer/scout are read-only). Set `budget: { usd, tokens }` and `perTask`; start with 2–4 workers. Review is fail-closed by default (`reviewPolicy: "strict"`) and tasks with `files` scopes require worktrees. Headless workers auto-cancel extension dialogs, so extensions that ask for confirmation will be denied inside workers.
 
 ## Status
-Typecheck clean; 152 tests pass (unit, real git, end-to-end vs a scripted fake pi, prompt-visibility, doctor); loads in real pi in all three roles (verified headless in CI with and without billion-context); real-model shakedown passed on nvidia provider. Dev-only `npm audit` notes come from vitest's transitive deps; production dependencies have none.
+Typecheck clean; the test suite (unit, real git, end-to-end vs a scripted fake pi,
+scheduler, ledger, wake control, prompt-visibility, doctor; tmux-real when tmux is
+installed) is green in CI — see the badge at the top. Loads in real pi in all three roles
+(verified headless in CI with and without billion-context); real-model shakedown passed on
+nvidia provider (v0.6.0); v0.7.0's guards are covered by regression tests. Dev-only
+`npm audit` notes come from vitest's transitive deps; production dependencies have none.
+Known gaps and open items: `docs/AUDIT-0.6.md` and `docs/ROADMAP.md`.
 
 See `AGENTS.md` (for agents/contributors), `docs/CUSTOM-AGENTS.md` (defining roles), `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, and `docs/FIX-DELEGATION.md` (why the model used to prefer billion-context's acp_delegate, and what changed).

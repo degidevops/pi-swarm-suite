@@ -65,5 +65,20 @@ With `tmux.enabled`, `Runtime.run()` starts every worker through `src/core/tmux-
 ## Monitoring / tmux (v0.4.0)
 `src/core/monitor.ts` (pure state machine + assess), `src/core/worklog.ts` (per-worker live log), `src/core/tmux.ts` (viewer windows). Wired in `Runtime.run()` via `WorkerOptions.onEvent/onStderr`; `RpcWorker.probe()` sends `get_state`. A watchdog kill is reported as `failed` (never `aborted`) so team retries work. Commands: `/swarm monitor|open|say|kill|tmux`. Tests: `test/monitor.test.ts` (fake pi has `CHATTER:<ms>` and answers `get_state`).
 
+## Integrity guards (v0.7.0)
+`docs/AUDIT-0.6.md` documents the v0.6.0 audit (F-1…F-9, N-1…N-5) and how v0.7.0 fixes them:
+merge queue in `src/core/merge-queue.ts` (`mergeTeam` never uses `--theirs`; per-branch gates
+with rollback; user branch updated only at the end), fail-closed review (`reviewPolicy`,
+forced read-only reviewer, review-dirty check via `diffSnapshots`), scoped tasks require
+worktrees, persistent ledger (`.pi/swarm/ledger.jsonl`, token budget, `perTask`), global
+worker semaphore in `Runtime.run` (`acquireSlot`/`releaseSlot`, queue not drop, team run
+lock via PID), wake caps (`wake.maxPerMate`/`cooldownSec`, `wake_suppressed`/`wake_dirty`
+events), `safeDeleteBranch` (never deletes unmerged branches — renames to `*.orphan-<ts>`),
+N-1 abort-timer fix in `RpcWorker`/`TmuxWorker`.
+
 ## Not done yet
-See docs/ROADMAP.md. Remaining items: Windows support (#10, untested), publish (#11, semver policy, pin minimum pi version). Real-model shakedown (#1) is complete — verified against `nvidia/nemotron-3.5-super-vl-120b-a12b`.
+See docs/ROADMAP.md. Remaining items: resident hygiene (N-2), uniform guarantees across
+modes (F-6), worktree bootstrap (F-7/N-5), sandbox/env allowlist (I), provider backoff,
+budget reservation, merge bisect, Windows support (#10, untested), publish (#11, semver
+policy, pin minimum pi version). Real-model shakedown (#1) is complete for v0.6.0 —
+verified against `nvidia/nemotron-3.5-super-vl-120b-a12b`; rerun before publishing.
