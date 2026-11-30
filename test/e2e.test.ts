@@ -1,4 +1,5 @@
 import { describe, expect, it, afterEach } from "vitest";
+import { execSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { delegateTool } from "../src/modes/delegate.ts";
@@ -287,11 +288,11 @@ describe("e2e: workflow", () => {
     expect(readInvocations(logFile)).toHaveLength(4); // no new processes
   }, 60_000);
 
-  it("resumes only the failed steps after a partial failure", async () => {
+  it("resumes only the failed steps after a partial failure (onFanoutFailure=continue)", async () => {
     const cwd = mkRepo();
     const { rt, logFile } = mkRuntime(cwd);
     const tool = workflowTool(() => rt);
-    const bad = [{ id: "s", kind: "fanout", items: ["ok1", "FAIL:boom"], template: "{item}" }];
+    const bad = [{ id: "s", kind: "fanout", items: ["ok1", "FAIL:boom"], template: "{item}", onFanoutFailure: "continue" }];
     const first = text(await run(tool, cwd, { stages: bad, runId: "r2" }));
     expect(first).toContain("1 failed step");
     expect(first).toContain('runId="r2"');
@@ -300,12 +301,58 @@ describe("e2e: workflow", () => {
     expect(readInvocations(logFile).length).toBe(n + 1); // only the failed item re-ran
   }, 60_000);
 
+  it("retries failed fan-out items once, then stops instead of feeding a reduce stage (F-6)", async () => {
+    const cwd = mkRepo();
+    const { rt, logFile } = mkRuntime(cwd);
+    const tool = workflowTool(() => rt);
+    const stages = [
+      { id: "s", kind: "fanout", items: ["ok1", "FAIL:boom"], template: "{item}" },
+      { id: "r", kind: "single", from: "s", template: "merge:\n{results}" },
+    ];
+    const first = text(await run(tool, cwd, { stages, runId: "r5" }));
+    expect(first).toContain("1 of 2 item(s) failed");
+    expect(first).toContain("onFanoutFailure=retry-failed"); // failures list explains the stop
+    // 1 ok + fail + retry-fail = 3 invocations; the reduce stage never ran
+    expect(readInvocations(logFile)).toHaveLength(3);
+    expect(first).not.toContain("2/2 stages");
+  }, 60_000);
+
+  it("onFanoutFailure=stop ends the run at the first fan-out failure", async () => {
+    const cwd = mkRepo();
+    const { rt, logFile } = mkRuntime(cwd);
+    const tool = workflowTool(() => rt);
+    const first = text(await run(tool, cwd, {
+      runId: "r6",
+      stages: [
+        { id: "s", kind: "fanout", items: ["FAIL:x", "ok1"], template: "{item}", onFanoutFailure: "stop" },
+        { id: "r", kind: "single", from: "s", template: "merge:\n{results}" },
+      ],
+    }));
+    expect(first).toContain("onFanoutFailure=stop");
+    expect(readInvocations(logFile)).toHaveLength(2); // no retry
+  }, 60_000);
+
   it("gives each fanout item its own worktree branch when asked", async () => {
     const cwd = mkRepo();
     const { rt } = mkRuntime(cwd);
     const r = await run(workflowTool(() => rt), cwd, { runId: "r3", stages: [{ id: "w", kind: "fanout", worktree: true, items: ["p", "q"], template: "WRITE:{item}.txt=x\ndo {item}" }] });
     expect(text(r)).toContain("branches (not merged): swarm/wf/r3-w-0, swarm/wf/r3-w-1");
     expect(fs.existsSync(path.join(cwd, "p.txt"))).toBe(false);
+  }, 60_000);
+
+  it("re-runs journaled worktree steps when the repo changed since the run (F-6)", async () => {
+    const cwd = mkRepo();
+    const { rt, logFile } = mkRuntime(cwd);
+    const tool = workflowTool(() => rt);
+    const stages = [{ id: "w", kind: "fanout", worktree: true, items: ["p"], template: "WRITE:{item}.txt=x\ndo {item}" }];
+    const first = text(await run(tool, cwd, { stages, runId: "r7" }));
+    expect(first).toContain("1 step(s) executed");
+    const n = readInvocations(logFile).length;
+    fs.writeFileSync(path.join(cwd, "change.txt"), "x");
+    execSync("git add -A && git commit -qm change", { cwd });
+    const again = text(await run(tool, cwd, { stages, runId: "r7" }));
+    expect(again).toContain("1 step(s) executed, 0 replayed"); // stale result not replayed
+    expect(readInvocations(logFile).length).toBe(n + 1);
   }, 60_000);
 
   it("rejects invalid workflows before spending anything", async () => {

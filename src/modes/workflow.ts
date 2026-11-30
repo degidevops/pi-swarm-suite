@@ -22,6 +22,9 @@ const StageSchema = Type.Object({
   model: Type.Optional(Type.String()),
   concurrency: Type.Optional(Type.Number()),
   worktree: Type.Optional(Type.Boolean({ description: "fanout only: run each item in its own git worktree/branch (for write-heavy fan-out). Branches are reported, never merged." })),
+  onFanoutFailure: Type.Optional(Type.Union([Type.Literal("continue"), Type.Literal("stop"), Type.Literal("retry-failed")], {
+    description: 'What to do when fan-out items fail. "retry-failed" (default): retry each failed item once, then stop the run if any still failed — a reduce stage fed mostly "(no result)" is worthless. "stop": stop at the first fan-out failure. "continue": feed whatever succeeded to the next stage.',
+  })),
 });
 
 export const WorkflowParams = Type.Object({
@@ -80,6 +83,9 @@ async function runWorkflow(rt: Runtime, p: Params, signal: AbortSignal | undefin
 
   const stageOutput = new Map<string, string>();
   let lastId = "";
+  // F-6: journal keys include the repo head at run start, so resuming after the code changed
+  // re-executes steps instead of replaying results computed against an older tree.
+  const runHead = root ? ((await headSha(root)) ?? "") : "";
 
   for (const s of p.stages) {
     if (signal?.aborted || rt.ledger.exceeded()) break;
@@ -87,7 +93,7 @@ async function runWorkflow(rt: Runtime, p: Params, signal: AbortSignal | undefin
     const limit = Math.min(s.concurrency ?? rt.config.maxConcurrency, rt.config.maxConcurrency, HARD_MAX_CONCURRENCY);
 
     const runStep = async (prompt: string, index: number): Promise<string | undefined> => {
-      const key = `${s.id}:${index}:${sha1(`${prompt}|${s.agent ?? ""}|${s.model ?? ""}|${s.worktree ? "wt" : ""}`)}`;
+      const key = `${s.id}:${index}:${sha1(`${prompt}|${s.agent ?? ""}|${s.model ?? ""}|${s.worktree ? "wt" : ""}|${s.worktree ? runHead : ""}`)}`;
       const cached = journal.get(key);
       if (cached !== undefined) {
         const step = JSON.parse(cached) as Step;
@@ -130,7 +136,27 @@ async function runWorkflow(rt: Runtime, p: Params, signal: AbortSignal | undefin
     if (s.kind === "fanout") {
       const items = s.items ?? [];
       note(`stage ${s.id}: fan-out over ${items.length} item(s), concurrency ${limit}`);
-      const outs = await runPool(items, limit, (item, i) => runStep(renderTemplate(s.template, { ...vars, item, index: String(i) }), i), signal);
+      const mkPrompt = (item: string, i: number) => renderTemplate(s.template, { ...vars, item, index: String(i) });
+      const outs = await runPool(items, limit, (item, i) => runStep(mkPrompt(item, i), i), signal);
+      // F-6: a reduce stage fed mostly "(no result)" is worthless. Default policy retries each
+      // failed item once (failed steps are never journaled, so a retry really re-runs) and stops
+      // the run when failures persist; "stop" stops at the first failure; "continue" feeds on.
+      const policy = s.onFanoutFailure ?? "retry-failed";
+      let failed = items.map((_, i) => i).filter((i) => outs[i] === undefined);
+      if (policy !== "continue" && failed.length) {
+        if (policy === "retry-failed") {
+          note(`stage ${s.id}: ${failed.length} failed item(s), retrying once`);
+          const retried = await runPool(failed, limit, (i) => runStep(mkPrompt(items[i], i), i), signal);
+          for (const [k, i] of failed.entries()) outs[i] = retried[k];
+          failed = failed.filter((i) => outs[i] === undefined);
+        }
+        if (failed.length) {
+          note(`stage ${s.id}: ${failed.length} item(s) still failing (onFanoutFailure=${policy}) — stopping the run; resume with runId="${runId}" once the cause is fixed`);
+          failures.push(`${s.id}: ${failed.length} of ${items.length} item(s) failed (onFanoutFailure=${policy})`);
+          lastId = s.id;
+          break;
+        }
+      }
       stageOutput.set(s.id, items.map((item, i) => `### ${item}\n${outs[i] !== undefined ? truncate(outs[i] as string, 8000) : "(no result)"}`).join("\n\n"));
     } else {
       note(`stage ${s.id}: single`);
