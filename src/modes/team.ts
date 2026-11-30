@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { Type, type Static } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Runtime } from "../runtime.ts";
+import type { WorkerResult } from "../types.ts";
 import { TaskStore, type TaskRecord } from "../core/tasks.ts";
 import { clearAllPresence } from "../core/presence.ts";
 import { Mailbox, type MailMessage, MESSAGE_KINDS, formatMessages, isMessageKind } from "../core/mailbox.ts";
@@ -10,7 +11,7 @@ import { type Teammate, TEAM_PROTOCOL, renderOrgChart, resolveRecipient, validat
 import { formatGateFailure, runGates } from "../core/gates.ts";
 import { appendLog } from "../core/eventlog.ts";
 import { buildReviewPrompt, parseVerdict } from "../core/review.ts";
-import { outsideScope, scopesOverlap } from "../core/scope.ts";
+import { diffSnapshots, outsideScope, scopesOverlap } from "../core/scope.ts";
 import { branchExists, changedPaths, commitAll, createScratchWorktree, createWorktree, deleteBranch, commitResolution, diffText, git, isClean, listUnmerged, mergeBranchesInto, mergeIntoCurrent, resolveWithTheirs, removeWorktree, repoRoot, type MergeOutcome, createHomeWorktree, startTaskBranch, releaseTaskBranch, headSha } from "../core/git.ts";
 import { appendTranscript, readTranscript, transcriptDir } from "../core/transcript.ts";
 import { assertSafeName, formatTokens, formatUsd, sleep, truncate } from "../core/util.ts";
@@ -185,6 +186,9 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
 
   const root = cfg.worktrees ? await repoRoot(rt.cwd) : undefined;
   if (cfg.worktrees && !root) throw new Error("worktrees are enabled but this directory is not a git repository. Run `git init` or set worktrees:false in swarm.json.");
+  if (!root && store.list().some((t) => t.scope?.length)) {
+    throw new Error("tasks with `files` scopes require worktrees:true — without a per-task worktree the scope cannot be enforced. Enable worktrees in swarm.json or remove the files globs.");
+  }
   if (root && !(await isClean(root))) tick("warning: working tree has uncommitted changes; worktrees start from the last commit and will not include them.");
 
   const resumed = store.resetStale();
@@ -360,7 +364,7 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
         });
         // file-ownership enforcement
         if (task.scope?.length && wtPath) {
-          const bad = outsideScope(await changedPaths(wtPath), task.scope);
+          const bad = outsideScope(await changedPaths(wtPath), task.scope, cfg.scopeAllow);
           if (bad.length) {
             lastError = `You modified files outside your allowed scope (${task.scope.join(", ")}): ${bad.join(", ")}. Revert those changes and keep to your scope.`;
             feedback = lastError;
@@ -383,32 +387,63 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
             continue;
           }
         }
-        // independent review of the actual diff
+        // Independent review of the actual diff. Fail-closed under reviewPolicy "strict" (default):
+        // no verdict, or a reviewer that cannot run after one retry, rejects the attempt. The reviewer
+        // is forced read-only regardless of what its agent file allows.
+        // diffText stages everything first (worktrees): take the pre-review snapshot AFTER that, so the
+        // snapshot and the post-review one see the same index state and are comparable.
+        const diff = await diffText(cwd, !!wtPath);
+        const preReview = await changedPaths(cwd);
         if (reviewer) {
-          const diff = await diffText(cwd, !!wtPath);
-          const rv = await rt.run({
-            label: `${team.name}/review#${task.id}`,
-            task: buildReviewPrompt({ team: team.name, taskId: task.id, subject: task.subject, description: task.description, diff }),
-            agent: reviewer,
-            cwd,
-            signal,
-          });
-          if (rv.status === "ok") {
-            const verdict = parseVerdict(rv.output);
-            reviewNote = truncate(rv.output, 1500);
-            if (verdict === "fail") {
-              lastError = `Independent review FAILED:\n${rv.output}`;
-              feedback = lastError;
-              appendTranscript(rt.cwd, team.name, {
-                ts: Date.now(), type: "review", taskId: task.id, mate: mate.name, attempt, error: lastError,
-                output: truncate(rv.output, 2000),
-              });
-              appendLog(log, "attempt_failed", { task: task.id, attempt, why: "review" });
-              continue;
+          const reviewTools = cfg.reviewerBash ? ["read", "grep", "find", "ls", "bash"] : ["read", "grep", "find", "ls"];
+          const reviewPrompt = buildReviewPrompt({ team: team.name, taskId: task.id, subject: task.subject, description: task.description, diff });
+          let rv: WorkerResult | undefined;
+          let reviewError = "";
+          for (let reviewTry = 0; reviewTry < 2 && !rv; reviewTry++) {
+            const r = await rt.run({
+              label: reviewTry === 0 ? `${team.name}/review#${task.id}` : `${team.name}/review#${task.id}:r2`,
+              task: reviewPrompt,
+              agent: reviewer,
+              cwd,
+              signal,
+              tools: reviewTools,
+            });
+            if (r.status === "ok") {
+              rv = r;
+              break;
             }
-            if (verdict === "unknown") reviewNote = `(reviewer gave no explicit verdict) ${reviewNote}`;
-          } else {
-            reviewNote = `(review skipped: ${rv.error ?? rv.status})`;
+            reviewError = r.error ?? r.status;
+            if (r.status === "aborted") return void store.update(task.id, { status: "pending", owner: undefined });
+          }
+          const verdict = rv ? parseVerdict(rv.output) : "unknown";
+          reviewNote = rv ? truncate(rv.output, 1500) : `(review unavailable: ${truncate(reviewError, 200)})`;
+          appendTranscript(rt.cwd, team.name, {
+            ts: Date.now(), type: "review", taskId: task.id, mate: mate.name, attempt, verdict,
+            output: rv ? truncate(rv.output, 2000) : undefined,
+            error: rv ? undefined : truncate(reviewError, 300),
+          });
+          if (verdict === "fail") {
+            lastError = `Independent review FAILED:\n${rv?.output ?? ""}`;
+            feedback = lastError;
+            appendLog(log, "attempt_failed", { task: task.id, attempt, why: "review" });
+            continue;
+          }
+          if (verdict === "unknown" && cfg.reviewPolicy !== "advisory") {
+            lastError = rv
+              ? `Independent review gave no explicit verdict (reviewPolicy=strict) — task rejected. Reviewer output:\n${rv.output}`
+              : `Independent review could not run after a retry (reviewPolicy=strict) — task rejected: ${reviewError}`;
+            feedback = lastError;
+            appendLog(log, "attempt_failed", { task: task.id, attempt, why: "review", error: truncate(lastError, 300) });
+            continue;
+          }
+          if (verdict === "unknown") reviewNote = `(reviewer gave no explicit verdict) ${reviewNote}`;
+          // Files changed during review invalidate the review evidence — reject regardless of policy.
+          const touchedDuringReview = diffSnapshots(preReview, await changedPaths(cwd));
+          if (touchedDuringReview.length) {
+            lastError = `Files changed during review (${touchedDuringReview.join(", ")}); the review evidence is invalid. Never modify files while or after the reviewer runs.`;
+            feedback = lastError;
+            appendLog(log, "attempt_failed", { task: task.id, attempt, why: "review-dirty", files: touchedDuringReview });
+            continue;
           }
         }
 
@@ -420,6 +455,28 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
             feedback = lastError;
             appendTranscript(rt.cwd, team.name, { ts: Date.now(), type: "hook", taskId: task.id, mate: mate.name, error: lastError });
             appendLog(log, "attempt_failed", { task: task.id, attempt, why: "post-hook", error: lastError });
+            continue;
+          }
+          // Hooks may have modified files: if they did, the reviewed state is gone — re-run the gates.
+          if (cfg.gates.length && diffSnapshots(preReview, await changedPaths(cwd)).length) {
+            const g2 = await runGates(cfg.gates, cwd, signal);
+            if (!g2.ok) {
+              lastError = `post-hooks changed files and the last-mile gate failed: ${formatGateFailure(g2)}`;
+              feedback = lastError;
+              appendTranscript(rt.cwd, team.name, { ts: Date.now(), type: "hook", taskId: task.id, mate: mate.name, error: lastError });
+              appendLog(log, "attempt_failed", { task: task.id, attempt, why: "gate", lastMile: true, command: g2.results.at(-1)?.command });
+              continue;
+            }
+          }
+        }
+
+        // Final file-ownership check as a safety net (gates/hooks may produce files).
+        if (task.scope?.length && wtPath) {
+          const bad = outsideScope(await changedPaths(wtPath), task.scope, cfg.scopeAllow);
+          if (bad.length) {
+            lastError = `You modified files outside your allowed scope (${task.scope.join(", ")}): ${bad.join(", ")}. Revert those changes and keep to your scope.`;
+            feedback = lastError;
+            appendLog(log, "attempt_failed", { task: task.id, attempt, why: "scope", files: bad, when: "pre-commit" });
             continue;
           }
         }
@@ -581,6 +638,9 @@ export function teamTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeof
           }
           const orgProblems = validateOrg(mates);
           if (orgProblems.length) throw new Error(`invalid team structure: ${orgProblems.join("; ")}`);
+          if (!rt.config.worktrees && (p.tasks ?? []).some((t) => t.files?.length)) {
+            throw new Error("tasks with `files` scopes require worktrees:true in swarm.json — without a per-task worktree the scope cannot be enforced. Enable worktrees or drop the files globs.");
+          }
           fs.mkdirSync(dir, { recursive: true });
           const team: TeamFile = { name: p.name, createdAt: new Date().toISOString(), teammates: mates };
           fs.writeFileSync(path.join(dir, "team.json"), JSON.stringify(team, null, 2));
@@ -592,6 +652,9 @@ export function teamTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeof
         case "add_task": {
           loadTeam(rt.cwd, p.name);
           if (!p.tasks?.length) throw new Error("add_task requires tasks.");
+          if (!rt.config.worktrees && p.tasks.some((t) => t.files?.length)) {
+            throw new Error("tasks with `files` scopes require worktrees:true in swarm.json — without a per-task worktree the scope cannot be enforced. Enable worktrees or drop the files globs.");
+          }
           const store = new TaskStore(path.join(dir, "tasks"));
           for (const t of p.tasks) store.create(t);
           return text(`${statusText(rt.cwd, p.name)}\n${overlapWarnings(store).join("\n")}`.trim());
@@ -599,6 +662,9 @@ export function teamTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeof
         case "team_task_add": {
           loadTeam(rt.cwd, p.name);
           if (!p.subject || !p.description) throw new Error("team_task_add requires subject and description.");
+          if (!rt.config.worktrees && p.files?.length) {
+            throw new Error("tasks with `files` scopes require worktrees:true in swarm.json — without a per-task worktree the scope cannot be enforced. Enable worktrees or drop the files globs.");
+          }
           const store = new TaskStore(path.join(dir, "tasks"));
           const t = store.create({ subject: p.subject, description: p.description, deps: p.deps, files: p.files, plan: true });
           appendLog(teamLog(rt.cwd, p.name), "task_requested", { task: t.id, subject: p.subject });

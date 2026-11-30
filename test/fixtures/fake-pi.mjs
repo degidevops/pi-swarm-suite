@@ -42,7 +42,10 @@ async function act(task, steers, isAborted) {
   let dialog = "";
   if (mode === "rpc" && /^DIALOG:/m.test(task)) { const r = await askDialog(); dialog = r.cancelled ? " DIALOG_CANCELLED" : " DIALOG_UNANSWERED"; }
   let cost = 0.01;
-  const m = (re) => [...task.matchAll(re)];
+  // Reviewer prompts embed the git diff, whose lines carry a +/- prefix; strip it so directives placed
+  // in file CONTENT (and thus in the diff) are still executed — that is how tests make a reviewer act.
+  const scan = task.includes("independent code reviewer") ? task.replace(/^[+]/gm, "") : task;
+  const m = (re) => [...scan.matchAll(re)];
   const retry = task.includes("did not pass");
   const canWrite = !tools || /write|edit|bash/.test(tools); // read-only agents cannot modify files
   for (const [, c] of m(/^COST:([\d.]+)/gm)) cost = Number(c);
@@ -60,10 +63,14 @@ async function act(task, steers, isAborted) {
     out({ type: "tool_execution_end", toolCallId: "t1", toolName: "bash", result: { content: [] }, isError: false, durationMs: Number(ms) });
   }
   for (const [, ms] of m(/^SLEEP:(\d+)/gm)) { const end = Date.now() + Number(ms); while (Date.now() < end && !isAborted()) await sleep(40); }
-  const fail = task.match(/^FAIL:(.*)$/m);
+  const fail = scan.match(/^FAIL:(.*)$/m);
   if (fail) return { text: "", cost, error: fail[1] };
   let text;
-  if (task.includes("independent code reviewer")) text = (task.split("```diff")[1] ?? "").includes("FAILREVIEW") ? "Found a defect.\nVERDICT: FAIL" : "Looks fine.\nVERDICT: PASS";
+  if (task.includes("independent code reviewer")) {
+    const diff = task.split("```diff")[1] ?? "";
+    // NOVERDICT inside the diff: simulate a reviewer that forgets the verdict line (strict policy must reject).
+    text = diff.includes("NOVERDICT") ? "Checked. Nothing to report." : diff.includes("FAILREVIEW") ? "Found a defect.\nVERDICT: FAIL" : "Looks fine.\nVERDICT: PASS";
+  }
   else if (task.includes("PLANNING PASS")) text = "PLAN: 1. do the thing";
   else {
     text = `ok [model=${model ?? "-"} tools=${tools ?? "-"} depth=${process.env.PI_SWARM_DEPTH}] ${task.split("\n").find((l) => l.trim())?.slice(0, 60) ?? ""}`;

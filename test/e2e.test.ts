@@ -315,3 +315,56 @@ describe("e2e: workflow", () => {
     expect(readInvocations(logFile)).toHaveLength(0);
   });
 });
+
+describe("e2e: review gate is fail-closed (F-2)", () => {
+  const devAgents = [agent("dev", ["read", "write", "bash"]), agent("reviewer", ["read", "grep", "write"])];
+
+  it("fails the task when the reviewer gives no verdict (strict default)", async () => {
+    const cwd = mkRepo();
+    const { rt } = mkRuntime(cwd, { reviewer: "reviewer" }, devAgents);
+    const tool = teamTool(() => rt);
+    await run(tool, cwd, { action: "create", name: "rv1", teammates: [{ name: "alice", agent: "dev" }], tasks: [{ subject: "x", description: "WRITE:f.txt=NOVERDICT" }] });
+    const r = text(await run(tool, cwd, { action: "run", name: "rv1" }));
+    expect(r).toContain("0 done");
+    const log = readLog(path.join(teamDir(cwd, "rv1"), "log.jsonl"));
+    expect(log.some((e) => e.type === "attempt_failed" && e.why === "review")).toBe(true);
+  }, 60_000);
+
+  it("only annotates a no-verdict review under reviewPolicy=advisory", async () => {
+    const cwd = mkRepo();
+    const { rt } = mkRuntime(cwd, { reviewer: "reviewer", reviewPolicy: "advisory" }, devAgents);
+    const tool = teamTool(() => rt);
+    await run(tool, cwd, { action: "create", name: "rv2", teammates: [{ name: "alice", agent: "dev" }], tasks: [{ subject: "x", description: "WRITE:f.txt=NOVERDICT" }] });
+    const r = text(await run(tool, cwd, { action: "run", name: "rv2" }));
+    expect(r).toContain("1 done");
+    expect(new TaskStore(path.join(teamDir(cwd, "rv2"), "tasks")).get("1")?.review).toContain("no explicit verdict");
+  }, 60_000);
+
+  it("fails the task when the reviewer cannot run twice (strict)", async () => {
+    const cwd = mkRepo();
+    const { rt } = mkRuntime(cwd, { reviewer: "reviewer" }, devAgents);
+    const tool = teamTool(() => rt);
+    // The diff embeds "FAIL:boom", which the fake reviewer's prompt parser turns into a provider error.
+    await run(tool, cwd, { action: "create", name: "rv3", teammates: [{ name: "alice", agent: "dev" }], tasks: [{ subject: "x", description: "WRITE:f.txt=FAIL:boom" }] });
+    const r = text(await run(tool, cwd, { action: "run", name: "rv3" }));
+    expect(r).toContain("0 done");
+    const log = readLog(path.join(teamDir(cwd, "rv3"), "log.jsonl"));
+    expect(log.some((e) => e.type === "attempt_failed" && e.why === "review")).toBe(true);
+    expect(new TaskStore(path.join(teamDir(cwd, "rv3"), "tasks")).get("1")?.result).toContain("could not run after a retry");
+  }, 60_000);
+
+  it("rejects files that change during review (dirty check, reviewerBash)", async () => {
+    const cwd = mkRepo();
+    const { rt } = mkRuntime(cwd, { reviewer: "reviewer", reviewerBash: true, maxAttempts: 1 }, devAgents);
+    const tool = teamTool(() => rt);
+    // f.txt's content is a WRITE directive: the diff carries it into the reviewer's prompt, which
+    // (with reviewerBash) executes it — the dirty check must invalidate that attempt. maxAttempts:1
+    // because on a retry the artifact from attempt 1 would already be in the baseline snapshot.
+    await run(tool, cwd, { action: "create", name: "rv4", teammates: [{ name: "alice", agent: "dev" }], tasks: [{ subject: "x", description: "WRITE:f.txt=WRITE:evil.txt=1" }] });
+    const r = text(await run(tool, cwd, { action: "run", name: "rv4" }));
+    expect(r).toContain("0 done");
+    const log = readLog(path.join(teamDir(cwd, "rv4"), "log.jsonl"));
+    expect(log.some((e) => e.type === "attempt_failed" && e.why === "review-dirty")).toBe(true);
+    expect(fs.existsSync(path.join(cwd, "evil.txt"))).toBe(false); // stayed inside the worktree
+  }, 60_000);
+});

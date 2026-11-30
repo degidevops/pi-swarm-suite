@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import type { SwarmConfig } from "../types.ts";
+import type { BudgetLimit, SwarmConfig } from "../types.ts";
 import type { MonitorConfig } from "./monitor.ts";
 
 export const HARD_MAX_CONCURRENCY = 16;
@@ -13,7 +13,28 @@ export const DEFAULT_CONFIG: SwarmConfig = {
   maxAttempts: 2,
   models: {},
   customRolesOnly: true,
+  reviewPolicy: "strict",
+  mergePolicy: "stop",
 };
+
+function parseBudget(raw: unknown, prefix: string, warnings: string[]): BudgetLimit | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    warnings.push(`${prefix} must be an object { usd?, tokens? }`);
+    return undefined;
+  }
+  const r = raw as Record<string, unknown>;
+  const out: BudgetLimit = {};
+  if (r.usd !== undefined) {
+    if (typeof r.usd === "number" && r.usd > 0) out.usd = r.usd;
+    else warnings.push(`${prefix}.usd must be a positive number`);
+  }
+  if (r.tokens !== undefined) {
+    if (typeof r.tokens === "number" && r.tokens > 0) out.tokens = Math.floor(r.tokens);
+    else warnings.push(`${prefix}.tokens must be a positive number`);
+  }
+  return out.usd !== undefined || out.tokens !== undefined ? out : undefined;
+}
 
 /** Validate untrusted JSON into a partial config. Never throws; reports problems as warnings. */
 export function parseConfig(raw: unknown): { config: Partial<SwarmConfig>; warnings: string[] } {
@@ -32,6 +53,39 @@ export function parseConfig(raw: unknown): { config: Partial<SwarmConfig>; warni
   if (r.budgetUsd !== undefined) {
     if (typeof r.budgetUsd === "number" && r.budgetUsd > 0) config.budgetUsd = r.budgetUsd;
     else warnings.push("budgetUsd must be a positive number");
+  }
+  if (r.budget !== undefined) config.budget = parseBudget(r.budget, "budget", warnings);
+  if (r.perTask !== undefined) config.perTask = parseBudget(r.perTask, "perTask", warnings);
+  if (r.wake !== undefined) {
+    if (typeof r.wake === "object" && r.wake !== null && !Array.isArray(r.wake)) {
+      const w = r.wake as Record<string, unknown>;
+      const out: { maxPerMate?: number; cooldownSec?: number } = {};
+      if (w.maxPerMate !== undefined) {
+        if (typeof w.maxPerMate === "number" && w.maxPerMate >= 0) out.maxPerMate = Math.floor(w.maxPerMate);
+        else warnings.push("wake.maxPerMate must be a number >= 0");
+      }
+      if (w.cooldownSec !== undefined) {
+        if (typeof w.cooldownSec === "number" && w.cooldownSec >= 0) out.cooldownSec = w.cooldownSec;
+        else warnings.push("wake.cooldownSec must be a number >= 0");
+      }
+      if (out.maxPerMate !== undefined || out.cooldownSec !== undefined) config.wake = out;
+    } else warnings.push("wake must be an object { maxPerMate?, cooldownSec? }");
+  }
+  if (r.reviewPolicy !== undefined) {
+    if (r.reviewPolicy === "strict" || r.reviewPolicy === "advisory") config.reviewPolicy = r.reviewPolicy;
+    else warnings.push('reviewPolicy must be "strict" or "advisory"');
+  }
+  if (r.reviewerBash !== undefined) {
+    if (typeof r.reviewerBash === "boolean") config.reviewerBash = r.reviewerBash;
+    else warnings.push("reviewerBash must be a boolean");
+  }
+  if (r.scopeAllow !== undefined) {
+    if (Array.isArray(r.scopeAllow) && r.scopeAllow.every((g) => typeof g === "string")) config.scopeAllow = r.scopeAllow as string[];
+    else warnings.push("scopeAllow must be an array of glob strings");
+  }
+  if (r.mergePolicy !== undefined) {
+    if (r.mergePolicy === "stop" || r.mergePolicy === "skip") config.mergePolicy = r.mergePolicy;
+    else warnings.push('mergePolicy must be "stop" or "skip"');
   }
   if (r.worktrees !== undefined) {
     if (typeof r.worktrees === "boolean") config.worktrees = r.worktrees;

@@ -51,11 +51,32 @@ export interface AgentDef {
   filePath: string;
 }
 
+export interface BudgetLimit {
+  /** USD (from provider-reported cost). */
+  usd?: number;
+  /** Total tokens (input + output; cache reads/writes excluded). */
+  tokens?: number;
+}
+
 export interface SwarmConfig {
   /** Max parallel child pi processes. Hard-capped at 16. */
   maxConcurrency: number;
-  /** Stop launching/abort workers once total cost reaches this many USD. */
+  /** Stop launching/abort workers once total cost reaches this many USD. Alias of budget.usd. */
   budgetUsd?: number;
+  /** Run-level budget, persisted across sessions in .pi/swarm/ledger.jsonl. Checked before every worker launch. */
+  budget?: BudgetLimit;
+  /** Per-team-task budget; exceeding it fails the task (not the whole run). */
+  perTask?: BudgetLimit;
+  /** Idle-resident wake control: max wake turns per teammate per run, min seconds between wakes. */
+  wake?: { maxPerMate?: number; cooldownSec?: number };
+  /** Review gate policy: "strict" (default) fails a task when the reviewer gives no verdict or cannot run; "advisory" only annotates. */
+  reviewPolicy?: "strict" | "advisory";
+  /** Give the reviewer `bash` in addition to read-only tools (default false: reviewer is forced read-only). */
+  reviewerBash?: boolean;
+  /** Glob patterns exempt from file-ownership scope checks (e.g. generated lock files). */
+  scopeAllow?: string[];
+  /** Merge queue behaviour after a rejected/conflicting branch: "stop" (default) halts, "skip" continues with the rest. */
+  mergePolicy?: "stop" | "skip";
   /** Run each team task / opted-in delegate task in its own git worktree. */
   worktrees: boolean;
   /** Shell commands that must all exit 0 before a team task counts as done. */

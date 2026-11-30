@@ -9,6 +9,8 @@ export interface TranscriptEntry {
   attempt?: number;
   output?: string;
   error?: string;
+  /** Review entries only: parseVerdict result ("pass" | "fail" | "unknown"). */
+  verdict?: string;
   usage?: { input: number; output: number; cost: number; turns: number };
 }
 

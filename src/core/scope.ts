@@ -26,11 +26,25 @@ export function normalizePath(p: string): string {
   return p.replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
-/** Files that match none of the patterns. Empty patterns = unrestricted. */
-export function outsideScope(files: string[], patterns: string[] | undefined): string[] {
+/**
+ * Files that match none of the patterns. Empty patterns = unrestricted.
+ * `allow` lists exemption globs (config scopeAllow): files matching them never count as outside.
+ */
+export function outsideScope(files: string[], patterns: string[] | undefined, allow?: string[]): string[] {
   if (!patterns?.length) return [];
   const res = patterns.map(globToRegExp);
-  return files.map(normalizePath).filter((f) => !res.some((r) => r.test(f)));
+  const ok = (allow ?? []).map(globToRegExp);
+  return files.map(normalizePath).filter((f) => !res.some((r) => r.test(f)) && !ok.some((r) => r.test(f)));
+}
+
+/**
+ * Files that appear/disappear between two changedPaths() snapshots (order-insensitive), i.e. what
+ * actually changed in between. Use to scope-check dirty working trees or detect mid-review edits.
+ */
+export function diffSnapshots(before: string[], after: string[]): string[] {
+  const a = new Set(before.map(normalizePath));
+  const b = new Set(after.map(normalizePath));
+  return [...a].filter((x) => !b.has(x)).concat([...b].filter((x) => !a.has(x)));
 }
 
 export function staticPrefix(glob: string): string {
