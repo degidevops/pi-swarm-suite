@@ -318,8 +318,8 @@ export default function swarmSuite(pi: ExtensionAPI): void {
             break;
           }
           case "reset-cost":
-            runtime.ledger.reset();
-            say("swarm: ledger reset");
+            runtime.ledger.purge();
+            say("swarm: ledger reset (persisted .pi/swarm/ledger.jsonl deleted)");
             break;
           case "doctor":
             say(doctorReport({ runtime, extPath: ownPath(), activeTools, competitorTools }));

@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { Type, type Static } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Runtime } from "../runtime.ts";
-import type { WorkerResult } from "../types.ts";
+import { addUsage, type Usage, type WorkerResult } from "../types.ts";
 import { TaskStore, type TaskRecord } from "../core/tasks.ts";
 import { clearAllPresence } from "../core/presence.ts";
 import { Mailbox, type MailMessage, MESSAGE_KINDS, formatMessages, isMessageKind } from "../core/mailbox.ts";
@@ -333,6 +333,8 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
       const sessionDir = path.join(dir, "sessions", task.id);
       fs.mkdirSync(sessionDir, { recursive: true });
 
+      let taskUsage: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 };
+      const taskStartedAt = Date.now();
       for (let attempt = 1; attempt <= cfg.maxAttempts; attempt++) {
         const label = `${team.name}/${mate.name}#${task.id}`;
         const prompt = buildTaskPrompt({
@@ -352,7 +354,23 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
         } finally {
           active.delete(mate.name);
         }
+        taskUsage = addUsage(taskUsage, res.usage);
         if (res.status === "aborted") return void store.update(task.id, { status: "pending", owner: undefined }); // safe to resume
+        // F-4: per-task budget — exceeding it fails THIS task with a clear reason instead of burning retries.
+        const per = cfg.perTask;
+        if (per && res.status !== "ok") {
+          const over: string[] = [];
+          if (per.usd !== undefined && taskUsage.cost >= per.usd) over.push(`${formatUsd(taskUsage.cost)} of ${formatUsd(per.usd)}`);
+          if (per.tokens !== undefined && taskUsage.input + taskUsage.output >= per.tokens) over.push(`${formatTokens(taskUsage.input + taskUsage.output)} of ${formatTokens(per.tokens)} tokens`);
+          if (per.turns !== undefined && taskUsage.turns >= per.turns) over.push(`${taskUsage.turns} of ${per.turns} turns`);
+          if (per.wallSec !== undefined && Date.now() - taskStartedAt >= per.wallSec * 1000) over.push(`over ${per.wallSec}s wall time`);
+          if (over.length) {
+            lastError = `per-task budget exhausted: ${over.join(", ")}`;
+            feedback = lastError;
+            appendLog(log, "attempt_failed", { task: task.id, attempt, why: "budget", detail: over.join(", ") });
+            return void store.fail(task.id, lastError);
+          }
+        }
         if (res.status !== "ok") {
           lastError = res.error ?? "worker failed";
           feedback = `The worker run failed: ${lastError}`;

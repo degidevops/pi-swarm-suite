@@ -258,7 +258,7 @@ describe("/swarm doctor report", () => {
       rt.agents = discoverAgents(plain, false);
       const report = doctorReport({ runtime: rt, activeTools: ["swarm_delegate"], competitorTools: [] });
       expect(report).toContain("NOT a git repo");
-      expect(report).toContain("budgetUsd");
+      expect(report).toContain("budget.usd");
     } finally {
       fs.rmSync(plain, { recursive: true, force: true });
     }

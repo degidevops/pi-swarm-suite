@@ -101,14 +101,25 @@ export function doctorReport(input: DoctorInput): string {
 
   const c = rt.config;
   out.push("");
-  out.push(`config         maxConcurrency=${c.maxConcurrency} · worktrees=${c.worktrees} · maxAttempts=${c.maxAttempts} · gates=${c.gates.length} · budget=${c.budgetUsd === undefined ? "none" : formatUsd(c.budgetUsd)}`);
+  const budgetTxt = c.budget?.usd !== undefined || c.budgetUsd !== undefined
+    ? `${formatUsd(c.budget?.usd ?? c.budgetUsd ?? 0)}${c.budget?.tokens !== undefined ? ` / ${c.budget.tokens} tok` : ""}`
+    : c.budget?.tokens !== undefined
+      ? `${c.budget.tokens} tok`
+      : "none";
+  out.push(`config         maxConcurrency=${c.maxConcurrency} · worktrees=${c.worktrees} · maxAttempts=${c.maxAttempts} · gates=${c.gates.length} · budget=${budgetTxt}`);
   out.push(`               models: lead=${c.models.lead ?? "(default)"} worker=${c.models.worker ?? "(default)"} cheap=${c.models.cheap ?? "(default)"}`);
   out.push(`               reviewer=${c.reviewer ?? "(off)"} · workerTools=${c.workerTools ? c.workerTools.join(",") : "(agent-defined)"}`);
   if (!rt.projectTrusted) out.push("               project .pi/swarm.json and .pi/agents ignored: project not trusted (run pi with --approve once)");
 
   out.push("");
   out.push(`git            ${gitAvailable(rt.cwd) ? "repository found — worktree isolation available" : "NOT a git repo — worktree:true and /swarm merge unavailable (delegate without worktree still works)"}`);
-  if (c.budgetUsd === undefined) out.push("               tip: set budgetUsd in swarm.json so runaway runs stop automatically");
+  if (c.budgetUsd === undefined && c.budget === undefined) out.push("               tip: set budget.usd / budget.tokens in swarm.json so runaway runs stop automatically");
+  else if ((c.budget?.usd !== undefined || c.budgetUsd !== undefined) && c.budget?.tokens === undefined) {
+    const u = rt.ledger.snapshot();
+    if (u.cost === 0 && u.input + u.output > 0) {
+      out.push("               warning: USD budget set but the provider reports cost 0 — add budget.tokens or a pricing table, or the budget never triggers");
+    }
+  }
 
   return out.join("\n");
 }

@@ -414,3 +414,18 @@ describe("e2e: merge queue (F-1)", () => {
     expect(fs.readFileSync(path.join(cwd, "src/new.txt"), "utf-8")).toContain("hello");
   }, 60_000);
 });
+
+describe("e2e: per-task budget (F-4)", () => {
+  it("fails a task with a clear reason when its budget is exhausted, instead of retrying", async () => {
+    const cwd = mkRepo();
+    const { rt, logFile } = mkRuntime(cwd, { maxAttempts: 3, perTask: { usd: 0.005 } }, devAgents);
+    const tool = teamTool(() => rt);
+    await run(tool, cwd, { action: "create", name: "pb", teammates: [{ name: "alice", agent: "dev" }], tasks: [{ subject: "x", description: "FAIL:nope" }] });
+    const r = text(await run(tool, cwd, { action: "run", name: "pb" }));
+    expect(r).toContain("0 done");
+    const log = readLog(path.join(teamDir(cwd, "pb"), "log.jsonl"));
+    expect(log.some((e) => e.type === "attempt_failed" && e.why === "budget")).toBe(true);
+    // The retry loop was cut short: exactly one worker run happened, not maxAttempts.
+    expect(readInvocations(logFile)).toHaveLength(1);
+  }, 60_000);
+});

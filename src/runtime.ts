@@ -142,7 +142,12 @@ export class Runtime {
     public readonly projectTrusted: boolean,
     public readonly depth: number,
   ) {
-    this.ledger = new Ledger(config.budgetUsd);
+    // F-4: usage events persist to .pi/swarm/ledger.jsonl so budgets survive restarts/resumes.
+    this.ledger = new Ledger({
+      budgetUsd: config.budgetUsd,
+      budget: config.budget,
+      file: path.join(cwd, ".pi", "swarm", "ledger.jsonl"),
+    });
     this.tmux = new TmuxManager(cwd, config.tmux ?? { enabled: false });
   }
 
@@ -313,7 +318,7 @@ export class Runtime {
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 },
         exitCode: null,
         cwd,
-        error: `budget exceeded (${formatUsd(this.ledger.snapshot().cost)} of ${formatUsd(this.ledger.budgetUsd ?? 0)}); raise budgetUsd or run /swarm reset-cost`,
+        error: `${this.ledger.blockReason() ?? "budget exceeded"}; raise the budget in swarm.json or run /swarm reset-cost`,
       };
     }
     const info: WorkerInfo = {

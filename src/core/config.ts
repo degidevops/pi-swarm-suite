@@ -20,7 +20,7 @@ export const DEFAULT_CONFIG: SwarmConfig = {
 function parseBudget(raw: unknown, prefix: string, warnings: string[]): BudgetLimit | undefined {
   if (raw === undefined) return undefined;
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    warnings.push(`${prefix} must be an object { usd?, tokens? }`);
+    warnings.push(`${prefix} must be an object { usd?, tokens?, turns?, wallSec? }`);
     return undefined;
   }
   const r = raw as Record<string, unknown>;
@@ -33,7 +33,15 @@ function parseBudget(raw: unknown, prefix: string, warnings: string[]): BudgetLi
     if (typeof r.tokens === "number" && r.tokens > 0) out.tokens = Math.floor(r.tokens);
     else warnings.push(`${prefix}.tokens must be a positive number`);
   }
-  return out.usd !== undefined || out.tokens !== undefined ? out : undefined;
+  if (r.turns !== undefined) {
+    if (typeof r.turns === "number" && r.turns > 0) out.turns = Math.floor(r.turns);
+    else warnings.push(`${prefix}.turns must be a positive number`);
+  }
+  if (r.wallSec !== undefined) {
+    if (typeof r.wallSec === "number" && r.wallSec > 0) out.wallSec = Math.floor(r.wallSec);
+    else warnings.push(`${prefix}.wallSec must be a positive number`);
+  }
+  return out.usd !== undefined || out.tokens !== undefined || out.turns !== undefined || out.wallSec !== undefined ? out : undefined;
 }
 
 /** Validate untrusted JSON into a partial config. Never throws; reports problems as warnings. */

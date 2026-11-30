@@ -56,6 +56,10 @@ export interface BudgetLimit {
   usd?: number;
   /** Total tokens (input + output; cache reads/writes excluded). */
   tokens?: number;
+  /** Worker turns (per-task only: attempts × turns). */
+  turns?: number;
+  /** Wall-clock seconds. */
+  wallSec?: number;
 }
 
 export interface SwarmConfig {
@@ -64,7 +68,7 @@ export interface SwarmConfig {
   /** Stop launching/abort workers once total cost reaches this many USD. Alias of budget.usd. */
   budgetUsd?: number;
   /** Run-level budget, persisted across sessions in .pi/swarm/ledger.jsonl. Checked before every worker launch. */
-  budget?: BudgetLimit;
+  budget?: Pick<BudgetLimit, "usd" | "tokens">;
   /** Per-team-task budget; exceeding it fails the task (not the whole run). */
   perTask?: BudgetLimit;
   /** Idle-resident wake control: max wake turns per teammate per run, min seconds between wakes. */
