@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { Type, type Static } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import type { Runtime } from "../runtime.ts";
+import { CHILD_TOOL_NAMES, type Runtime } from "../runtime.ts";
 import { addUsage, type Usage, type WorkerResult } from "../types.ts";
 import { TaskStore, type TaskRecord } from "../core/tasks.ts";
 import { clearAllPresence } from "../core/presence.ts";
@@ -235,16 +235,37 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
   const waking = new Set<string>(); // mates currently answering mail in an idle turn
   const WAKE_KINDS = new Set(["question", "blocker", "review_request"]);
   // An idle resident teammate that receives a question/blocker is woken for ONE short turn to answer it.
+  // N-3: wake control — a cap of mail-wake turns per mate per run plus a cooldown between
+  // wakes stops A↔B ping-pong from burning the budget while nobody looks. The cap uses 0 to
+  // disable waking entirely; when a mate hits the cap the lead is alerted once so a human
+  // (or the lead itself) can answer instead of another automated wake.
+  const wakeCfg = { maxPerMate: cfg.wake?.maxPerMate ?? 6, cooldownSec: cfg.wake?.cooldownSec ?? 30 };
+  const wakeState = new Map<string, { count: number; lastAt: number; capped: boolean }>();
   const wake = (mate: TeamFile["teammates"][number]): void => {
     const key = residentKey(mate.name);
     if (waking.has(mate.name) || active.has(mate.name) || !rt.hasResident(key)) return;
     if (!mailbox.peek(mate.name).some((m) => WAKE_KINDS.has(m.kind ?? "info"))) return;
+    const st = wakeState.get(mate.name) ?? { count: 0, lastAt: 0, capped: false };
+    if (wakeCfg.maxPerMate > 0 && st.count >= wakeCfg.maxPerMate) {
+      if (!st.capped) {
+        st.capped = true;
+        wakeState.set(mate.name, st);
+        appendLog(log, "wake_suppressed", { mate: mate.name, reason: `cap ${wakeCfg.maxPerMate} reached`, pending: mailbox.peek(mate.name).length });
+        rt.alert("message", team.name, `${mate.name} hit the wake cap (${wakeCfg.maxPerMate} mail-wake turns this run) and still has ${mailbox.peek(mate.name).length} unread message(s). Answer the question yourself (swarm_team action=inbox) or raise wake.maxPerMate.`);
+      }
+      return;
+    }
+    if (wakeCfg.cooldownSec > 0 && Date.now() - st.lastAt < wakeCfg.cooldownSec * 1000) return; // retry next tick
     const msgs = mailbox.drain(mate.name);
+    st.count += 1;
+    st.lastAt = Date.now();
+    wakeState.set(mate.name, st);
     waking.add(mate.name);
     void (async () => {
       try {
         const cwd = await homeFor(mate.name);
-        await rt.run({
+        const preWake = root ? await changedPaths(cwd) : [];
+        const wres = await rt.run({
           label: `${team.name}/${mate.name}#mail`,
           resident: key,
           cwd,
@@ -252,9 +273,22 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
           agent: rt.resolveAgent(mate.agent),
           team: { dir, mate: mate.name },
           teamName: team.name,
+          // A wake turn only answers mail: force a read-only tool allowlist (team tools for answering
+          // only) so the prompt's "do not edit files" is enforced by the harness, not suggested.
+          tools: ["read", "grep", "find", "ls", "team_message", "team_inbox", "team_directory"],
           task: `You have new message(s) while between tasks:\n${formatMessages(msgs)}\n\nAnswer questions with team_message kind=answer replyTo=<id>; handle blockers if you can, otherwise escalate to your manager. Do NOT start new work and do not edit files. Keep it short, then stop.`,
         });
         appendLog(log, "woke", { mate: mate.name, count: msgs.length });
+        // N-3 enforcement backup: a resident that was started earlier with write-capable tools is
+        // NOT restricted by the wake turn's allowlist (pi fixes tools at process start). Detect any
+        // files the wake turn changed and tell the lead; the next startTaskBranch reset discards them.
+        if (root) {
+          const dirty = diffSnapshots(preWake, await changedPaths(cwd));
+          if (dirty.length) {
+            appendLog(log, "wake_dirty", { mate: mate.name, files: dirty });
+            rt.alert("message", team.name, `${mate.name}'s mail-wake turn modified files (${dirty.join(", ")}) despite instructions — changes will be discarded by the next task branch; review with /swarm tail ${team.name}.`);
+          }
+        }
       } finally {
         waking.delete(mate.name);
       }

@@ -15,6 +15,9 @@ export const DEFAULT_CONFIG: SwarmConfig = {
   customRolesOnly: true,
   reviewPolicy: "strict",
   mergePolicy: "stop",
+  // N-3: idle residents may be woken for mail at most maxPerMate times per run,
+  // and never more often than cooldownSec seconds apart.
+  wake: { maxPerMate: 6, cooldownSec: 30 },
 };
 
 function parseBudget(raw: unknown, prefix: string, warnings: string[]): BudgetLimit | undefined {

@@ -142,3 +142,55 @@ describe("team: resident teammates", () => {
     expect(events.some((e) => e.type === "woke" && e.mate === idle)).toBe(true);
   }, 60_000);
 });
+
+describe("resident wake control (N-3)", () => {
+  it("stops waking a resident after wake.maxPerMate turns and alerts the lead", async () => {
+    const cwd = mkRepo();
+    const { rt } = mkRuntime(cwd, { wake: { maxPerMate: 2, cooldownSec: 0 } }, [dev]);
+    const alerts: { kind: string; text: string }[] = [];
+    rt.onAlert = (a) => alerts.push({ kind: a.kind, text: a.text });
+    const tool = teamTool(() => rt);
+    await exec(tool, cwd, {
+      action: "create",
+      name: "r5",
+      teammates: [{ name: "ana", agent: "dev" }, { name: "bo", agent: "dev" }],
+      tasks: [
+        { subject: "quick", description: "WHOAMI" },
+        { subject: "slow", description: "SLEEP:8000" },
+      ],
+    });
+    const dir = teamDir(cwd, "r5");
+    const logFile = path.join(dir, "log.jsonl");
+    const wokeCount = (mate: string) => readLog(logFile).filter((e) => e.type === "woke" && e.mate === mate).length;
+    const running = exec(tool, cwd, { action: "run", name: "r5" });
+    const mb = new Mailbox(path.join(dir, "inbox"));
+    const until = async (pred: () => boolean, ms = 15_000) => {
+      const deadline = Date.now() + ms;
+      while (!pred()) {
+        if (Date.now() > deadline) throw new Error("condition never became true");
+        await wait(100);
+      }
+    };
+    // Wait until ana finished the quick task (resident + idle). Messages sent while she was busy
+    // would be steered into her running worker instead of triggering a wake.
+    let anaIdle = false;
+    for (let i = 0; i < 80 && !anaIdle; i++) {
+      await wait(100);
+      anaIdle = readPresence(dir, "ana") === "idle";
+    }
+    expect(anaIdle).toBe(true);
+    // q2 carries a WRITE directive the fake worker would normally execute — the wake turn must flag
+    // it (post-wake dirty check), and the wake cap must stop wake #3.
+    mb.send("bo", "ana", "q1", { kind: "question" });
+    await until(() => wokeCount("ana") >= 1);
+    mb.send("bo", "ana", "please check\nWRITE:evil.txt=1", { kind: "question" });
+    await until(() => wokeCount("ana") >= 2);
+    await until(() => readLog(logFile).some((e) => e.type === "wake_dirty" && e.mate === "ana"));
+    mb.send("bo", "ana", "q3", { kind: "question" });
+    await until(() => readLog(logFile).some((e) => e.type === "wake_suppressed" && e.mate === "ana"));
+    expect(wokeCount("ana")).toBe(2); // cap respected, no further wakes
+    expect(alerts.some((a) => a.text.includes("wake cap"))).toBe(true); // lead is told to answer instead
+    expect(alerts.some((a) => a.text.includes("mail-wake turn modified files"))).toBe(true); // dirty wake surfaced
+    await running; // the run still settles normally
+  }, 60_000);
+});
