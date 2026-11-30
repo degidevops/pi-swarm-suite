@@ -157,8 +157,12 @@ export class TmuxWorker implements ResidentWorker {
     if (this.settled || this.aborted) return;
     this.aborted = true;
     this.command({ type: "abort" });
+    // Remember WHICH turn this abort targets: a turn that settles quickly and is followed by a new one
+    // must not be killed by this (now stale) timer. Mirrors RpcWorker.abort.
+    const target = this.turnResolve;
     setTimeout(() => {
-      if (!this.settled && (!this.opts.persistent || this.turnResolve)) void this.finish("aborted", "aborted");
+      const stillStuck = this.opts.persistent ? target !== undefined && this.turnResolve === target : true;
+      if (!this.settled && stillStuck) void this.finish("aborted", "aborted");
     }, 2500).unref();
   }
 
