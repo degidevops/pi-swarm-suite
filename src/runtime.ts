@@ -183,6 +183,11 @@ export class Runtime {
     this.shutdown = new AbortController();
     void this.closeResidents();
     for (const j of this.jobs.values()) if (j.status === "running") j.controller.abort();
+    // F-5: wake queued workers and mark them aborted so none of them relaunches.
+    this.waiters.splice(0).forEach((w) => {
+      w.aborted = true;
+      w.resolve();
+    });
     this.onChange();
   }
 
@@ -270,6 +275,41 @@ export class Runtime {
   private residents = new Map<string, ResidentWorker>();
   private residentChains = new Map<string, Promise<unknown>>();
 
+  // F-5: one global semaphore so team + delegate + workflow together never exceed
+  // maxConcurrency worker processes. Slots wrap the whole launch-and-reap window.
+  private inFlight = 0;
+  private waiters: Array<{ resolve(): void; aborted: boolean }> = [];
+  private queued = 0;
+
+  private async acquireSlot(signal?: AbortSignal): Promise<boolean> {
+    const cap = Math.max(1, this.config.maxConcurrency);
+    while (this.inFlight >= cap) {
+      if (signal?.aborted) return false;
+      this.queued++;
+      const w = { resolve: () => {}, aborted: false };
+      try {
+        await new Promise<void>((resolve) => {
+          w.resolve = resolve;
+          this.waiters.push(w);
+        });
+      } finally {
+        this.queued--;
+        const i = this.waiters.indexOf(w);
+        if (i >= 0) this.waiters.splice(i, 1);
+      }
+      // abortAll() wakes waiters and marks them: a woken-while-aborted worker must not relaunch.
+      if (w.aborted) return false;
+    }
+    if (signal?.aborted) return false;
+    this.inFlight++;
+    return true;
+  }
+
+  private releaseSlot(): void {
+    this.inFlight = Math.max(0, this.inFlight - 1);
+    this.waiters.shift()?.resolve();
+  }
+
   /** Run a task. Residents run their turns strictly in order; everything else runs immediately. */
   run(opts: RunOptions): Promise<WorkerResult> {
     const key = opts.resident;
@@ -320,6 +360,11 @@ export class Runtime {
         cwd,
         error: `${this.ledger.blockReason() ?? "budget exceeded"}; raise the budget in swarm.json or run /swarm reset-cost`,
       };
+    }
+    const empty = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 } as const;
+    // F-5: wait for a global slot. Aborted (or shutting down) while queued → no launch.
+    if (!(await this.acquireSlot(opts.signal))) {
+      return { label: opts.label, status: "aborted", output: "", usage: { ...empty }, exitCode: null, cwd };
     }
     const info: WorkerInfo = {
       id: this.nextId++,
@@ -465,6 +510,7 @@ export class Runtime {
       log.close(info.status, info.stalledReason);
       this.persistWorker(info);
       this.prune();
+      this.releaseSlot(); // F-5: free the global slot, wake the next queued worker
       this.emitChange();
     }
   }
@@ -751,7 +797,8 @@ export class Runtime {
     const u = this.ledger.snapshot();
     const budget = this.ledger.budgetUsd !== undefined ? ` / ${formatUsd(this.ledger.budgetUsd)}` : "";
     const jobTxt = jobCount ? ` · ${jobCount} bg job${jobCount > 1 ? "s" : ""}` : "";
-    const lines = [`swarm  ${runningCount} running${jobTxt} · ${formatUsd(u.cost)}${budget} · ↑${formatTokens(u.input)} ↓${formatTokens(u.output)}`];
+    const queueTxt = this.queued > 0 ? ` · ${this.queued} queued (maxConcurrency=${this.config.maxConcurrency})` : "";
+    const lines = [`swarm  ${runningCount} running${queueTxt}${jobTxt} · ${formatUsd(u.cost)}${budget} · ↑${formatTokens(u.input)} ↓${formatTokens(u.output)}`];
     const costs = this.agentCosts();
     if (Object.keys(costs).length > 1) {
       lines.push(`  by agent: ${Object.entries(costs).map(([a, c]) => `${a}=${formatUsd(c)}`).join("  ")}`);

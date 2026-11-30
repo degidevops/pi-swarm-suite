@@ -16,7 +16,7 @@ import { branchExists, changedPaths, commitAll, createWorktree, deleteBranch, di
 import { formatOutcomes, runMergeQueue, type QueueOutcome } from "../core/merge-queue.ts";
 import { appendTranscript, readTranscript, transcriptDir } from "../core/transcript.ts";
 import { assertSafeName, formatTokens, formatUsd, sleep, truncate } from "../core/util.ts";
-import { writeTeamRunning, removeTeamRunning } from "../core/attach.ts";
+import { readTeamRunning, writeTeamRunning, removeTeamRunning } from "../core/attach.ts";
 import { renderCallFor, renderResultText } from "../ui.ts";
 
 export const TeamParams = Type.Object({
@@ -193,10 +193,25 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
   if (root && !(await isClean(root))) tick("warning: working tree has uncommitted changes; worktrees start from the last commit and will not include them.");
 
   const resumed = store.resetStale();
-  const mates = team.teammates.slice(0, cfg.maxConcurrency);
+  // F-5: teammates above maxConcurrency now QUEUE on the global scheduler instead of being silently dropped.
+  const mates = team.teammates;
+  if (mates.length > cfg.maxConcurrency) {
+    tick(`warning: ${mates.length} teammates but maxConcurrency=${cfg.maxConcurrency} — the extra teammates queue and take turns instead of running in parallel.`);
+  }
   for (const m of mates) rt.resolveAgent(m.agent); // validate before spawning anything
   const reviewer = cfg.reviewer ? rt.resolveAgent(cfg.reviewer) : undefined;
   appendLog(log, "run_start", { mates: mates.map((m) => m.name), resumed });
+  // F-5: refuse to double-run the same team from two live pi sessions (the old running.json
+  // of a dead session is stale and ignored — presence.ts uses the same PID liveness check).
+  const prior = readTeamRunning(rt.cwd, team.name);
+  if (prior && prior.pid !== process.pid) {
+    try {
+      process.kill(prior.pid, 0);
+      throw new Error(`team "${team.name}" is already running in another pi session (pid ${prior.pid}). Stop it there, run /swarm attach, or wait for it to settle.`);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ESRCH" && (e as Error).message?.includes("already running")) throw e;
+    }
+  }
   writeTeamRunning(rt.cwd, team.name, {
     team: team.name,
     startedAt: Date.now(),
@@ -680,7 +695,10 @@ export function teamTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeof
           const store = new TaskStore(path.join(dir, "tasks"));
           for (const t of p.tasks ?? []) store.create(t);
           appendLog(teamLog(rt.cwd, p.name), "created", { teammates: mates.length, tasks: p.tasks?.length ?? 0 });
-          return text(`Created team ${p.name} with ${mates.length} teammate(s).\n${statusText(rt.cwd, p.name)}\n${overlapWarnings(store).join("\n")}\nNext: action=run.`.trim());
+          const capWarn = mates.length > rt.config.maxConcurrency
+            ? `\nwarning: ${mates.length} teammates but maxConcurrency=${rt.config.maxConcurrency} — the extra teammates will queue, not run in parallel.`
+            : "";
+          return text(`Created team ${p.name} with ${mates.length} teammate(s).${capWarn}\n${statusText(rt.cwd, p.name)}\n${overlapWarnings(store).join("\n")}\nNext: action=run.`.trim());
         }
         case "add_task": {
           loadTeam(rt.cwd, p.name);
