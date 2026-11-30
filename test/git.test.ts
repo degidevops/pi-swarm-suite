@@ -21,7 +21,10 @@ import {
   resolveWithOurs,
   resolveWithTheirs,
   branchExists,
+  safeDeleteBranch,
+  headSha,
 } from "../src/core/git.ts";
+import { runMergeQueue } from "../src/core/merge-queue.ts";
 
 function repo(): string {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-git-"));
@@ -164,4 +167,141 @@ describe("conflict resolution helpers", () => {
     expect(await listUnmerged(wt.path)).toEqual([]);
     await removeWorktree(root, wt.path);
   }, 30000);
+});
+
+describe("merge queue (F-1: no merge work is silently discarded)", () => {
+  const LINES = Array.from({ length: 8 }, (_, i) => `line${i + 1}`).join("\n") + "\n";
+
+  function branchFile(wt: string, content: string): void {
+    fs.writeFileSync(path.join(wt, "f.txt"), content);
+  }
+
+  it("Lampiran D: a conflict stops the queue with the user branch untouched and no changes lost", async () => {
+    const root = repo();
+    fs.writeFileSync(path.join(root, "f.txt"), LINES);
+    await git(root, ["add", "-A"]);
+    await git(root, ["commit", "-qm", "base"]);
+    // t1 edits line 1 (non-conflicting) and line 5 (conflicting with t2).
+    const t1 = await createWorktree(root, "d-1", "swarm/d/1");
+    branchFile(t1.path, "T1-edit-top\nline2\nline3\nline4\nT1-CONFLICT\nline6\nline7\nline8\n");
+    await commitAll(t1.path, "t1");
+    await removeWorktree(root, t1.path);
+    // t2 edits line 5 (conflicting) and line 8 (non-conflicting).
+    const t2 = await createWorktree(root, "d-2", "swarm/d/2");
+    branchFile(t2.path, "line1\nline2\nline3\nline4\nT2-CONFLICT\nline6\nline7\nT2-edit-bottom\n");
+    await commitAll(t2.path, "t2");
+    await removeWorktree(root, t2.path);
+
+    const before = await headSha(root);
+    const integration = await createWorktree(root, "mq-d", "swarm/d/integration");
+    const q = await runMergeQueue({
+      wtPath: integration.path,
+      entries: [
+        { taskId: "1", branch: "swarm/d/1" },
+        { taskId: "2", branch: "swarm/d/2" },
+      ],
+      gates: [],
+      mergePolicy: "stop",
+    });
+    await removeWorktree(root, integration.path);
+
+    expect(q.outcomes[0]?.status).toBe("merged");
+    expect(q.outcomes[1]?.status).toBe("conflict");
+    // The user's branch is untouched (atomic): same commit, clean tree.
+    expect(await headSha(root)).toBe(before);
+    expect((await git(root, ["status", "--porcelain"])).stdout.trim()).toBe("");
+    // The integration branch holds t1's NON-conflicting change — the old `--theirs` path lost it.
+    const f = await git(root, ["show", "swarm/d/integration:f.txt"]);
+    expect(f.stdout).toContain("T1-edit-top");
+    expect(f.stdout).not.toContain("T2-CONFLICT");
+  }, 30_000);
+
+  it("rolls back and rejects a branch whose gate fails, leaving the user branch untouched", async () => {
+    const root = repo();
+    const t1 = await createWorktree(root, "g-1", "swarm/g/1");
+    fs.writeFileSync(path.join(t1.path, "ok.txt"), "fine\n");
+    await commitAll(t1.path, "ok");
+    await removeWorktree(root, t1.path);
+    const t2 = await createWorktree(root, "g-2", "swarm/g/2");
+    fs.writeFileSync(path.join(t2.path, "bad.txt"), "broken\n");
+    await commitAll(t2.path, "bad");
+    await removeWorktree(root, t2.path);
+
+    const before = await headSha(root);
+    const integration = await createWorktree(root, "mq-g", "swarm/g/integration");
+    const q = await runMergeQueue({
+      wtPath: integration.path,
+      entries: [
+        { taskId: "1", branch: "swarm/g/1" },
+        { taskId: "2", branch: "swarm/g/2" },
+      ],
+      gates: [`! test -f bad.txt`],
+      mergePolicy: "stop",
+    });
+    await removeWorktree(root, integration.path);
+
+    expect(q.outcomes[0]?.status).toBe("merged");
+    expect(q.outcomes[1]?.status).toBe("rejected(gate)");
+    expect(q.outcomes[1]?.note).toContain("bad.txt");
+    expect(await headSha(root)).toBe(before); // user branch untouched
+    expect(await headSha(root)).toBe(before);
+    // Integration rolled back to just t1: ok.txt in, bad.txt out.
+    const f = await git(root, ["show", "swarm/g/integration:ok.txt"]);
+    expect(f.stdout).toContain("fine");
+    const bad = await git(root, ["show", "swarm/g/integration:bad.txt"]);
+    expect(bad.code).not.toBe(0);
+  }, 30_000);
+
+  it("fast-forwards after a clean queue and reports branches that made no changes as skipped", async () => {
+    const root = repo();
+    const t1 = await createWorktree(root, "s-1", "swarm/s/1");
+    fs.writeFileSync(path.join(t1.path, "a.txt"), "a\n");
+    await commitAll(t1.path, "a");
+    await removeWorktree(root, t1.path);
+    const s2 = await createWorktree(root, "s-2", "swarm/s/2"); // task with no changes: branch removed below
+    await removeWorktree(root, s2.path);
+    await git(root, ["branch", "-D", "swarm/s/2"]);
+    const before = await headSha(root);
+    const integration = await createWorktree(root, "mq-s", "swarm/s/integration");
+    const q = await runMergeQueue({
+      wtPath: integration.path,
+      entries: [
+        { taskId: "1", branch: "swarm/s/1" },
+        { taskId: "2", branch: "swarm/s/2" },
+      ],
+      gates: [],
+      mergePolicy: "stop",
+    });
+    // Update the user's branch exactly like mergeTeam does.
+    await git(root, ["merge", "--ff-only", integration.branch]);
+    await removeWorktree(root, integration.path);
+    await git(root, ["branch", "-D", "swarm/s/integration"]);
+
+    expect(q.outcomes[0]?.status).toBe("merged");
+    expect(q.outcomes[1]?.status).toBe("skipped");
+    expect(q.outcomes[1]?.note).toContain("no branch");
+    expect(await headSha(root)).not.toBe(before);
+    expect(fs.readFileSync(path.join(root, "a.txt"), "utf-8")).toContain("a");
+  }, 30_000);
+});
+
+describe("safeDeleteBranch (F-9)", () => {
+  it("deletes a fully-merged branch but renames unmerged work aside instead of destroying it", async () => {
+    const root = repo();
+    const w = await createWorktree(root, "f-1", "swarm/f/1");
+    fs.writeFileSync(path.join(w.path, "x.txt"), "precious\n");
+    await commitAll(w.path, "precious");
+    await removeWorktree(root, w.path);
+
+    expect(await safeDeleteBranch(root, "swarm/f/1", (await headSha(root)) ?? "HEAD")).toBe("renamed");
+    const orphans = (await git(root, ["branch", "--list", "swarm/f/1.orphan-*"])).stdout.trim();
+    expect(orphans).toContain("orphan-");
+    const x = await git(root, ["show", `${orphans.split("\n")[0]?.trim()}:x.txt`]);
+    expect(x.stdout).toContain("precious"); // work survived
+    expect(await branchExists(root, "swarm/f/1")).toBe(false);
+
+    // A branch already contained in HEAD is deleted outright.
+    await git(root, ["branch", "merged-b", "HEAD"]);
+    expect(await safeDeleteBranch(root, "merged-b", (await headSha(root)) ?? "HEAD")).toBe("deleted");
+  }, 30_000);
 });

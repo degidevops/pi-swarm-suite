@@ -7,7 +7,7 @@ import { Journal } from "../core/journal.ts";
 import { runPool } from "../core/pool.ts";
 import { HARD_MAX_CONCURRENCY } from "../core/config.ts";
 import { assertSafeName, formatTokens, formatUsd, renderTemplate, sha1, truncate } from "../core/util.ts";
-import { commitAll, createWorktree, deleteBranch, removeWorktree, repoRoot } from "../core/git.ts";
+import { commitAll, createWorktree, headSha, removeWorktree, repoRoot, safeDeleteBranch } from "../core/git.ts";
 import { renderCallFor, renderResultText } from "../ui.ts";
 
 const StageSchema = Type.Object({
@@ -121,7 +121,7 @@ async function runWorkflow(rt: Runtime, p: Params, signal: AbortSignal | undefin
       } finally {
         if (root && wtPath) {
           await removeWorktree(root, wtPath);
-          if (branch && !kept) await deleteBranch(root, branch);
+          if (branch && !kept) await safeDeleteBranch(root, branch, (await headSha(root)) ?? "HEAD"); // F-9
         }
       }
     };

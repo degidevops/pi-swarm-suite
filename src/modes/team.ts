@@ -12,7 +12,8 @@ import { formatGateFailure, runGates } from "../core/gates.ts";
 import { appendLog } from "../core/eventlog.ts";
 import { buildReviewPrompt, parseVerdict } from "../core/review.ts";
 import { diffSnapshots, outsideScope, scopesOverlap } from "../core/scope.ts";
-import { branchExists, changedPaths, commitAll, createScratchWorktree, createWorktree, deleteBranch, commitResolution, diffText, git, isClean, listUnmerged, mergeBranchesInto, mergeIntoCurrent, resolveWithTheirs, removeWorktree, repoRoot, type MergeOutcome, createHomeWorktree, startTaskBranch, releaseTaskBranch, headSha } from "../core/git.ts";
+import { branchExists, changedPaths, commitAll, createWorktree, deleteBranch, diffText, git, identityArgs, isClean, mergeBranchesInto, removeWorktree, repoRoot, safeDeleteBranch, createHomeWorktree, startTaskBranch, releaseTaskBranch, headSha } from "../core/git.ts";
+import { formatOutcomes, runMergeQueue, type QueueOutcome } from "../core/merge-queue.ts";
 import { appendTranscript, readTranscript, transcriptDir } from "../core/transcript.ts";
 import { assertSafeName, formatTokens, formatUsd, sleep, truncate } from "../core/util.ts";
 import { writeTeamRunning, removeTeamRunning } from "../core/attach.ts";
@@ -299,8 +300,10 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
       if (root) {
         const home = await homeFor(mate.name);
         branch = `swarm/${team.name}/${task.id}`;
-        await deleteBranch(root, branch); // leftover from an earlier run
-        await startTaskBranch(home, branch, (await headSha(root)) ?? "HEAD");
+        // Leftover from an earlier run: delete only when fully merged, else rename aside (F-9).
+        const base = (await headSha(root)) ?? "HEAD";
+        await safeDeleteBranch(root, branch, base);
+        await startTaskBranch(home, branch, base);
         wtPath = home;
         cwd = home;
         const depBranches = task.deps.map((d) => store.get(d)?.branch).filter((b): b is string => !!b);
@@ -498,7 +501,7 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
     } finally {
       if (root && wtPath) {
         await releaseTaskBranch(wtPath); // detach so the branch can be kept (or deleted when nothing changed)
-        if (branch && !keepBranch) await deleteBranch(root, branch);
+        if (branch && !keepBranch) await safeDeleteBranch(root, branch, (await headSha(root)) ?? "HEAD");
       }
     }
   };
@@ -539,59 +542,71 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
   return `${resumed ? `(reset ${resumed} stale task(s))\n` : ""}${statusText(rt.cwd, team.name)}${leadMsgs}\n\n— ${formatUsd(u.cost)} · ↑${formatTokens(u.input)} ↓${formatTokens(u.output)}${reason}${awaiting}${merge}`;
 }
 
-/** Human-triggered via `/swarm merge <team>`. Tries a straight merge first; on conflict, resolves in a scratch worktree (ROADMAP #4). */
+/**
+ * Human-triggered via `/swarm merge <team>` (F-1): task branches are merged one by one into a
+ * fresh INTEGRATION branch in a scratch worktree, gates run after every accepted merge, conflicts
+ * are never auto-resolved, and the user's branch is only moved at the very end (atomic). A
+ * conflict or gate failure therefore never leaves the user's branch half-merged, and no task's
+ * changes are silently discarded.
+ */
 export async function mergeTeam(rt: Runtime, name: string): Promise<string> {
   const root = await repoRoot(rt.cwd);
   if (!root) throw new Error("not a git repository");
   if (!(await isClean(root))) throw new Error("working tree is not clean; commit or stash first");
-  const store = new TaskStore(path.join(teamDir(rt.cwd, name), "tasks"));
-  const branches = store
+  const dir = teamDir(rt.cwd, name);
+  const store = new TaskStore(path.join(dir, "tasks"));
+  const log = teamLog(rt.cwd, name);
+  const entries = store
     .list()
     .filter((t) => t.status === "completed" && t.branch)
-    .map((t) => t.branch as string);
-  if (!branches.length) return "Nothing to merge: no completed task has a branch.";
+    .map((t) => ({ taskId: t.id, branch: t.branch as string }));
+  if (!entries.length) return "Nothing to merge: no completed task has a branch.";
 
-  // Fast path: straight merge into current, stop at first conflict.
-  const fast = await mergeIntoCurrent(root, branches);
-  const conflicts = fast.filter((o) => !o.ok);
-  if (conflicts.length === 0) {
-    appendLog(teamLog(rt.cwd, name), "merge", { results: fast.map((o) => `${o.branch}:${o.ok ? "ok" : "conflict"}`) });
-    return fast.map((o) => `${o.ok ? "✓" : "✗"} ${o.branch}: ${o.message}`).join("\n");
+  const cfg = rt.config;
+  const integration = `swarm/${name}/integration`;
+  // A leftover integration branch from a crashed run may hold unmerged queue commits — rename it aside (F-9).
+  if (await branchExists(root, integration)) {
+    await git(root, ["branch", "-m", integration, `${integration}.orphan-${Date.now().toString(36)}`]);
   }
-
-  // Conflict path: build everything in a scratch worktree, resolving conflicts as we go,
-  // then merge the resolved scratch back into the current branch.
-  const wt = await createScratchWorktree(root, name);
+  const baseSha = await headSha(root);
+  const wt = await createWorktree(root, `merge-${name}-${Date.now().toString(36)}`, integration);
+  let update = "unchanged (nothing merged)";
   try {
-    for (const b of branches) {
-      if (!(await branchExists(root, b))) continue;
-      const r = await git(wt.path, ["merge", "--no-edit", b]);
-      if (r.code !== 0) {
-        const unmerged = await listUnmerged(wt.path);
-        if (unmerged.length) {
-          // Incoming task-branch work wins on conflict; stage the resolution.
-          await resolveWithTheirs(wt.path, unmerged);
-          await commitResolution(wt.path, `swarm(${name}): resolve conflict merging ${b}`);
+    const q = await runMergeQueue({ wtPath: wt.path, entries, gates: cfg.gates, mergePolicy: cfg.mergePolicy ?? "stop" });
+    const merged = q.outcomes.filter((o) => o.status === "merged");
+    if (merged.length > 0) {
+      const ff = await git(root, ["merge", "--ff-only", integration]);
+      if (ff.code === 0) {
+        update = `fast-forwarded ${baseSha?.slice(0, 7) ?? "?"} → ${(await headSha(root))?.slice(0, 7) ?? "?"}`;
+      } else {
+        // The user's branch moved while the queue ran; fold the integration result in with a merge commit.
+        const nm = await git(root, [...(await identityArgs(root)), "merge", "--no-ff", "--no-edit", integration]);
+        if (nm.code === 0) {
+          update = `merged (merge commit; your branch had moved) → ${(await headSha(root))?.slice(0, 7) ?? "?"}`;
         } else {
-          await git(wt.path, ["merge", "--abort"]);
-          return `✗ ${b}: merge failed and could not be auto-resolved: ${(r.stderr || r.stdout).trim().slice(0, 300)}`;
+          await git(root, ["merge", "--abort"]);
+          update = `NOT updated — folding the result into your branch conflicted. The full result is preserved on '${integration}'; resolve manually, then merge it.`;
         }
       }
     }
-    // Merge the fully-resolved scratch worktree back into the current branch.
-    const r = await git(root, ["merge", "--no-ff", "--no-edit", wt.branch]);
-    if (r.code !== 0) {
-      await git(root, ["merge", "--abort"]);
-      return `✗ merge failed after conflict resolution: ${(r.stderr || r.stdout).trim().slice(0, 300)}`;
+    appendLog(log, "merge", { results: q.outcomes.map((o) => `${o.branch}:${o.status}`), integration: q.integrationSha, update });
+    for (const o of q.outcomes) {
+      appendLog(log, "merge_outcome", { task: o.taskId, branch: o.branch, status: o.status, note: o.note });
     }
+    const lines = [
+      `Merge queue for team "${name}" (policy: ${cfg.mergePolicy}${cfg.gates.length ? `, gates: ${cfg.gates.length}` : ", no gates"}):`,
+      ...formatOutcomes(q.outcomes),
+      ``,
+      `Your branch: ${update}.`,
+    ];
+    if (update.includes("NOT updated")) lines.push(`Integration branch kept: ${integration} (delete it after you are done).`);
+    return lines.join("\n");
   } finally {
     await removeWorktree(root, wt.path);
-    await deleteBranch(root, wt.branch);
+    // The queue result is either in the user's branch or on the kept integration branch — the scratch
+    // integration ref itself is only kept when the final update failed.
+    if (!update.includes("NOT updated") && (await branchExists(root, integration))) await deleteBranch(root, integration);
   }
-
-  const results = branches.map((b) => ({ branch: b, ok: true as const, message: "merged (conflict resolved)" } as MergeOutcome));
-  appendLog(teamLog(rt.cwd, name), "merge", { results: results.map((o) => `${o.branch}:${o.ok ? "ok" : "conflict"}`), conflictResolved: true });
-  return results.map((o) => `${o.ok ? "✓" : "✗"} ${o.branch}: ${o.message}`).join("\n");
 }
 
 export function listTeams(cwd: string): string[] {

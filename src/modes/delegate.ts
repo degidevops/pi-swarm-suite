@@ -3,7 +3,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Runtime } from "../runtime.ts";
 import type { WorkerResult } from "../types.ts";
 import { runPool } from "../core/pool.ts";
-import { commitAll, createWorktree, deleteBranch, removeWorktree, repoRoot } from "../core/git.ts";
+import { commitAll, createWorktree, headSha, removeWorktree, repoRoot, safeDeleteBranch } from "../core/git.ts";
 import { formatTokens, formatUsd, renderTemplate, truncate } from "../core/util.ts";
 import { addUsage, emptyUsage } from "../types.ts";
 import { renderCallFor, renderResultText } from "../ui.ts";
@@ -80,7 +80,7 @@ export function delegateTool(getRt: (cwd: string) => Runtime): ToolDefinition<ty
         } finally {
           if (root && wtPath) {
             await removeWorktree(root, wtPath);
-            if (branch && !keep) await deleteBranch(root, branch); // keep only branches that hold a commit
+            if (branch && !keep) await safeDeleteBranch(root, branch, (await headSha(root)) ?? "HEAD"); // rename aside unmerged work (F-9)
           }
         }
       };

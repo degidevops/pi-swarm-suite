@@ -368,3 +368,49 @@ describe("e2e: review gate is fail-closed (F-2)", () => {
     expect(fs.existsSync(path.join(cwd, "evil.txt"))).toBe(false); // stayed inside the worktree
   }, 60_000);
 });
+
+describe("e2e: merge queue (F-1)", () => {
+  it("a conflict leaves the user branch untouched and reports honestly — no --theirs, no lost work", async () => {
+    const cwd = mkRepo();
+    const { rt } = mkRuntime(cwd, {}, devAgents);
+    const tool = teamTool(() => rt);
+    // Two tasks rewriting the same line of README.md: guaranteed conflict in the queue.
+    await run(tool, cwd, {
+      action: "create",
+      name: "mc",
+      teammates: [{ name: "alice", agent: "dev" }],
+      tasks: [
+        { subject: "a", description: "WRITE:README.md=version A" },
+        { subject: "b", description: "WRITE:README.md=version B" }, // independent → same-line conflict
+      ],
+    });
+    const r = text(await run(tool, cwd, { action: "run", name: "mc" }));
+    expect(r).toContain("2 done");
+    const before = fs.readFileSync(path.join(cwd, "README.md"), "utf-8");
+
+    const merged = await mergeTeam(rt, "mc");
+    expect(merged).toContain("✗ swarm/mc/2: conflict");
+    expect(merged).not.toContain("merged (conflict resolved)"); // the old dishonest line
+    expect(merged).toContain("fast-forwarded"); // task 1 landed (atomic up to the conflict)
+    // Task 2's conflicting version must NOT have been forced in (old --theirs behaviour).
+    expect(fs.readFileSync(path.join(cwd, "README.md"), "utf-8")).not.toBe("version B\n");
+    expect((await import("node:child_process")).execFileSync("git", ["status", "--porcelain"], { cwd }).toString().trim()).toBe("");
+  }, 60_000);
+
+  it("merges cleanly through the integration branch and fast-forwards the user branch", async () => {
+    const cwd = mkRepo();
+    const { rt } = mkRuntime(cwd, {}, devAgents);
+    const tool = teamTool(() => rt);
+    await run(tool, cwd, {
+      action: "create",
+      name: "mg",
+      teammates: [{ name: "alice", agent: "dev" }],
+      tasks: [{ subject: "w", description: "WRITE:src/new.txt=hello" }],
+    });
+    await run(tool, cwd, { action: "run", name: "mg" });
+    const merged = await mergeTeam(rt, "mg");
+    expect(merged).toContain(": merged");
+    expect(merged).toContain("fast-forwarded");
+    expect(fs.readFileSync(path.join(cwd, "src/new.txt"), "utf-8")).toContain("hello");
+  }, 60_000);
+});

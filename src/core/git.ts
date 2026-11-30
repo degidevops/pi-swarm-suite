@@ -53,10 +53,26 @@ export async function createWorktree(root: string, name: string, branch: string,
   const wtPath = path.join(root, ".pi", "swarm", "worktrees", name);
   fs.mkdirSync(path.dirname(wtPath), { recursive: true });
   await git(root, ["worktree", "remove", "--force", wtPath]); // leftover from a crashed run
-  await git(root, ["branch", "-D", branch]);
+  await safeDeleteBranch(root, branch, (await headSha(root)) ?? base); // never destroy unmerged leftovers (F-9)
   const r = await git(root, ["worktree", "add", "-b", branch, wtPath, base]);
   if (r.code !== 0) throw new Error(`git worktree add failed: ${r.stderr.trim()}`);
   return { path: wtPath, branch };
+}
+
+/**
+ * F-9: `branch -D` on a leftover branch silently destroys unmerged commits. If `branch` is fully
+ * contained in `base` it is deleted; otherwise it is renamed aside (`<branch>.orphan-<ts>`) so no
+ * work is ever lost to an automatic cleanup.
+ */
+export async function safeDeleteBranch(root: string, branch: string, base: string): Promise<"absent" | "deleted" | "renamed"> {
+  if (!(await branchExists(root, branch))) return "absent";
+  const anc = await git(root, ["merge-base", "--is-ancestor", branch, base]);
+  if (anc.code === 0) {
+    await git(root, ["branch", "-D", branch]);
+    return "deleted";
+  }
+  await git(root, ["branch", "-m", branch, `${branch}.orphan-${Date.now().toString(36)}`]);
+  return "renamed";
 }
 
 /** Current commit of `cwd` (full sha), or undefined. */
@@ -116,7 +132,7 @@ export async function mergeBranchesInto(wtPath: string, branches: string[]): Pro
   return { ok: true };
 }
 
-async function identityArgs(cwd: string): Promise<string[]> {
+export async function identityArgs(cwd: string): Promise<string[]> {
   const email = await git(cwd, ["config", "user.email"]);
   if (email.code === 0 && email.stdout.trim()) return [];
   return ["-c", "user.name=pi-swarm", "-c", "user.email=pi-swarm@localhost"];
