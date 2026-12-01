@@ -41,6 +41,11 @@
 7. ✅ **Stale abort timer** (N-1) — abort only reaps the turn it targeted.
 8. ✅ **Doc drift** (F-8) — README/ROADMAP synced, hardcoded test counts removed, `docs/AUDIT-0.6.md` added.
 
+## v0.8 proposal
+Hasil dog-food + red-team dengan model nyata (v0.7.0) dirangkum di
+[`docs/PROPOSAL-v0.8.md`](PROPOSAL-v0.8.md) — 4 temuan live (RT-L1…L4) + 10 temuan
+scripted (DF-06/07, RT-07…16) dengan rencana prioritas perbaikan.
+
 ## Open (v0.8+ candidates, roughly in order)
 1. ⬜ **Resident hygiene** (N-2) — `resident: { maxTasks, maxTokens, recycleOn }` with a handover summary instead of unbounded context; session per turn for `/swarm tail` (N-4).
 2. ⬜ **Uniform guarantees across modes** (F-6) — `verify: { gates, reviewer, scope }` for delegate/workflow; workflow journal keys include repo state; `onFanoutFailure` policy.
