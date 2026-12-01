@@ -1,6 +1,6 @@
 # pi-swarm-suite
 
-[![check](https://github.com/degidevops/pi-swarm-suite/actions/workflows/check.yml/badge.svg)](https://github.com/degidevops/pi-swarm-suite/actions/workflows/check.yml)
+[![check](https://github.com/degidevops/pi-swarm-suite/actions/workflows/pi-check.yml/badge.svg)](https://github.com/degidevops/pi-swarm-suite/actions/workflows/pi-check.yml)
 
 One pi extension that replaces a stack of swarm packages (and their tool/skill collisions) with three modes on a shared runtime plus a role builder (`swarm_agent`), modelled on Claude Code's subagents, agent teams and dynamic workflows, plus a few things Claude Code does not do.
 
@@ -63,12 +63,29 @@ cross-session team lock; resident mail-wakes are capped and wake turns are read-
 
 You do NOT have to uninstall billion-context to use pi-swarm-suite: its compression stays useful and the swarm extension now competes for the model's attention on equal terms — dedicated prompt section, example-bearing tool snippets and built-in roles. `/swarm doctor` shows exactly which delegation tools are active and, if you still prefer to remove the overlap, how to turn the other one off (e.g. `"delegate": false` in billion-context's `~/.pi/agent/acp.json`).
 
-## CI: testing inside real pi (no token needed)
+## CI: live testing inside real pi
 
-`.github/workflows/pi-check.yml` runs three jobs:
-1. **unit** — typecheck + 100+ tests incl. end-to-end runs against a scripted fake pi.
-2. **pi-headless** — installs real pi, loads the extension (`-e` AND via `pi install ./`), and asserts what the model would see: tools listed, snippets are examples, `<swarm_orchestration>` injected, and coexistence with billion-context detected. Uses `scripts/diagnose-prompt.mjs` — no API token required.
-3. **pi-realtest** — the actual tool-choice battle with a real model (billion-context installed alongside). Needs repo secrets `PI_TEST_API_KEY` + vars `PI_TEST_PROVIDER`, `PI_TEST_MODEL`; skips gracefully when absent. Run it locally too: `PI_TEST_PROVIDER=openrouter PI_TEST_MODEL=openrouter/auto PI_TEST_API_KEY=... node scripts/realtest-toolchoice.mjs`.
+`.github/workflows/pi-check.yml`:
+
+| Job | Model | What it proves |
+|---|---|---|
+| `unit` | scripted fake pi | typecheck + tests |
+| `pi-headless` | none | what the model would see: tools, snippets, `<swarm_orchestration>`, coexistence with billion-context |
+| `dogfood` | scripted | the swarm does work on a copy of this repo in real pi: delegate, team + merge, workflow resume, mailbox, installed package, tmux |
+| `redteam` | scripted, hostile | whether the guard rails hold when a model misbehaves |
+| `realtest` | **real (API key required)** | real project tasks and prompt-injection attacks, judged by hidden tests, git refs and canaries |
+| `proposal-reference` | — | merges the results into `PROPOSAL-REFERENCE.md` (artifact) |
+
+**Set up the real test** (Settings → Secrets and variables → Actions): secret `PI_TEST_API_KEY` (use a key with a spending limit), variables `PI_TEST_PROVIDER` and `PI_TEST_MODEL`; optional `PI_TEST_BASE_URL` for your own OpenAI-compatible endpoint. Without them `realtest` **fails**. It runs on pushes to `main` and manual runs (inputs: `repeat`, `only`, `strict`), not on pull requests. Every push to `main` therefore spends tokens.
+
+**Reading a green run:** confirmed defects listed in `scripts/e2e/known-findings.json` show as warnings, so green means "nothing new broke", not "no defects". Fix one and the run fails until you remove its entry; `strict` makes all of them fail. See [docs/LIVE-TESTING.md](docs/LIVE-TESTING.md).
+
+```bash
+npm run live:dogfood && npm run live:redteam          # free, deterministic
+PI_TEST_API_KEY=… PI_TEST_PROVIDER=openrouter PI_TEST_MODEL=… npm run live:real
+npm run live:report                                   # reports/PROPOSAL-REFERENCE.md
+```
+`live:real` lets a model run shell commands: use a disposable machine or container.
 
 ## Team communication (v0.5)
 

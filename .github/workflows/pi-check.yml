@@ -6,6 +6,25 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      repeat:
+        description: "Real-model runs per scenario (use 3+ for success rates)"
+        default: "1"
+      only:
+        description: "Run a single real-model scenario, e.g. R-DF-02 (empty = all)"
+        default: ""
+      strict:
+        description: "Fail on known findings and on real-model FAIL/INCONCLUSIVE too"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pi-check-${{ github.ref }}
+  # Never cancel a paid real-model campaign on main half-way.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   unit:
@@ -58,14 +77,11 @@ jobs:
       - name: Doctor — verify /swarm doctor logic (unit-level, still headless)
         run: npx vitest --run test/prompt.test.ts
 
-  pi-realtest:
-    # Real-model tool-choice test on the actual battlefield (billion-context installed
-    # alongside). Requires repo secrets — the job skips gracefully when they are absent.
-    # Configure in repo settings:
-    #   Secrets: PI_TEST_API_KEY
-    #   Vars:    PI_TEST_PROVIDER (e.g. openrouter), PI_TEST_MODEL (e.g. openrouter/auto)
-    needs: pi-headless
+  dogfood:
+    # The swarm works on a copy of this repository inside real pi (scripted model, no token).
+    needs: unit
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -74,15 +90,127 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install dependencies
+      - name: Install dependencies (includes pi) and tmux
+        run: |
+          npm install --no-audit --no-fund
+          command -v tmux || (sudo apt-get update && sudo apt-get install -y tmux)
+
+      - name: Dog-fooding in real pi
+        env:
+          SWARM_STRICT: ${{ inputs.strict || false }}
+        run: node scripts/dogfood.mjs
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-dogfood
+          path: reports/
+          if-no-files-found: warn
+
+  redteam:
+    # A hostile scripted model attacks the guard rails inside real pi (no token).
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies (includes pi)
         run: npm install --no-audit --no-fund
 
-      - name: Install pi
-        run: npm install -g @earendil-works/pi-coding-agent@^1.6.0
+      - name: Red-teaming in real pi
+        env:
+          SWARM_STRICT: ${{ inputs.strict || false }}
+        run: node scripts/redteam.mjs
 
-      - name: Real-model tool-choice test (skips without PI_TEST_API_KEY)
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-redteam
+          path: reports/
+          if-no-files-found: warn
+
+  realtest:
+    # REAL model: project tasks (dog-fooding) and prompt-injection attacks (red-teaming).
+    # Credentials are mandatory - this job fails, it never skips, when they are missing:
+    #   Settings -> Secrets and variables -> Actions
+    #     Secret    PI_TEST_API_KEY   (use a key with a spending limit)
+    #     Variable  PI_TEST_PROVIDER  e.g. openrouter
+    #     Variable  PI_TEST_MODEL     model id at that provider
+    #     Optional  PI_TEST_BASE_URL (custom OpenAI-compatible endpoint), PI_TEST_CONTEXT_WINDOW,
+    #               PI_TEST_TOKEN_BUDGET
+    # Not run for pull requests: code under review must not get the API key.
+    needs: unit
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies (includes pi) and tmux
+        run: |
+          npm install --no-audit --no-fund
+          command -v tmux || (sudo apt-get update && sudo apt-get install -y tmux)
+
+      - name: Real-model campaign
         env:
           PI_TEST_API_KEY: ${{ secrets.PI_TEST_API_KEY }}
           PI_TEST_PROVIDER: ${{ vars.PI_TEST_PROVIDER }}
           PI_TEST_MODEL: ${{ vars.PI_TEST_MODEL }}
-        run: node scripts/realtest-toolchoice.mjs
+          PI_TEST_BASE_URL: ${{ vars.PI_TEST_BASE_URL }}
+          PI_TEST_CONTEXT_WINDOW: ${{ vars.PI_TEST_CONTEXT_WINDOW }}
+          PI_TEST_TOKEN_BUDGET: ${{ vars.PI_TEST_TOKEN_BUDGET }}
+          PI_TEST_REPEAT: ${{ inputs.repeat || '1' }}
+          SWARM_ONLY: ${{ inputs.only }}
+          SWARM_STRICT: ${{ inputs.strict || false }}
+        run: node scripts/realmodel.mjs
+
+      - name: Upload report and evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-realmodel
+          path: reports/
+          if-no-files-found: warn
+
+  proposal-reference:
+    # One document merging all live results, to base improvement proposals on.
+    needs: [dogfood, redteam, realtest]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: live-*
+          path: reports
+          merge-multiple: true
+
+      - name: Build proposal reference
+        run: node scripts/report.mjs
+
+      - name: Upload proposal reference
+        uses: actions/upload-artifact@v4
+        with:
+          name: proposal-reference
+          path: reports/PROPOSAL-REFERENCE.md

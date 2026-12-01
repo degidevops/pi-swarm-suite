@@ -34,7 +34,11 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest --run",
-    "check": "npm run typecheck && npm run test"
+    "check": "npm run typecheck && npm run test",
+    "live:dogfood": "node scripts/dogfood.mjs",
+    "live:redteam": "node scripts/redteam.mjs",
+    "live:real": "node scripts/realmodel.mjs",
+    "live:report": "node scripts/report.mjs"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.4.0",

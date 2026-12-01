@@ -50,6 +50,9 @@ A single pi extension that provides three orchestration modes behind one runtime
 - `test/helpers.ts` `mkRuntime` sets `customRolesOnly:false` so older e2e tests can use plain agents; enforcement is tested in `test/custom-roles-only.test.ts` and `test/custom-agents.test.ts`. A bare `new Runtime(..., DEFAULT_CONFIG ...)` is strict.
 - `PI_SWARM_PI_BIN=test/fixtures/fake-pi.mjs` swaps in the scripted pi. Directives (`FAIL:`, `COST:`, `SLEEP:`, `WRITE:`, `WRITE_BAD:`, `MSG:`, `DIALOG:`) are documented at the top of that file. Extend the fake when you add protocol features, and keep it faithful to pi's documented JSON/RPC events.
 
+## Live tests (real pi)
+`scripts/dogfood.mjs` (the swarm working on a copy of this repo) and `scripts/redteam.mjs` (hostile model vs guard rails) use `scripts/e2e/harness.mjs`; `scripts/realmodel.mjs` needs an API key. See docs/LIVE-TESTING.md. Run both scripted suites when you touch `src/`. When you fix a finding, delete its entry from `scripts/e2e/known-findings.json` in the same change; never add an entry just to turn CI green without recording cause and proposal.
+
 ## Verify before finishing a change
 `npm run check` passes. If you touched `worker.ts`, `runtime.ts`, `attach.ts` or the tools, also smoke-load in real pi (see docs/ARCHITECTURE.md "Smoke test") and say what you could not test.
 
