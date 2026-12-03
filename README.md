@@ -16,7 +16,7 @@ Plus `/swarm` (status, jobs, tasks, log, steer, merge, stop, board, attach, tail
 
 | Agent | Tools | Use for |
 |---|---|---|
-| `reviewer` | read-only (+bash for checks) | code review; ends with `VERDICT: PASS` / `VERDICT: FAIL` |
+| `reviewer` | read-only (+bash for checks) | code review; the reply's **very last line** must be exactly `VERDICT: PASS` / `VERDICT: FAIL` |
 | `researcher` | read-only (+bash) | codebase investigation, call paths |
 | `planner` | read-only (+bash) | step-by-step implementation plans |
 | `oracle` | read-only (+bash) | questions, advice, trade-offs |
@@ -31,6 +31,10 @@ swarm_agent({ action: "define", name: "db-auditor", description: "Audits SQL mig
 `swarm_agent` also has `list`, `examples` (shows the built-ins to adapt; `from: "reviewer"` copies one), and `remove`. Files are re-read on every call, so a role works the moment it exists. Set `"customRolesOnly": false` in `swarm.json` to use built-ins and global `~/.pi/agent/agents` directly (project roles still override by name).
 
 Note: the example "read-only" roles include `bash`, which can write; omit it for a hard guarantee. Full reference: [docs/CUSTOM-AGENTS.md](docs/CUSTOM-AGENTS.md).
+
+## What's implemented (v0.8.0)
+
+**v0.8 hardening** (from dog-food + red-team, `docs/PROPOSAL-v0.8.md`): a built-in read-only **default reviewer** runs when `reviewPolicy: "strict"` and no `reviewer` is set (logged as `review_default`); the verdict is parsed only from a standalone final line (`VERDICT: PASS|FAIL`), so prose containing the words no longer approves; scope checks use `base..HEAD` + dirty tree, so `git mv` renames and worker self-commits are caught (`why=scope` / `why=self-commit`); the user's checkout is snapshotted before a run and a worker that touches it fails the task (`why=user-checkout`, worktree ≠ sandbox); `swarm_agent` refuses symlinks in `.pi/agents` (realpath containment, `wx` create); task ids in `approve`/`revise` are digits-only; workers get an **env allowlist** (safe vars + `PI_*` + `*_API_KEY` only — other secrets are not inherited; extend with `workerEnv.allow`/`deny` in `swarm.json`); `/swarm merge` ignores swarm-owned dirt (`.pi/swarm/`, `.pi/agents/`) but still rejects a real dirty tree; tmux workers keep the lead's event loop alive while a turn is pending; the watchdog probes before reporting a quiet worker. Scripted suites: `node scripts/dogfood.mjs` (7/7) and `node scripts/redteam.mjs` (19 pass, 2 known: RT-09/RT-10 detection-only until a real sandbox exists).
 
 ## What's implemented (v0.7.0)
 
@@ -173,7 +177,7 @@ mkdir -p .pi/agents && cp examples/agents/*.md .pi/agents/   # example roles as 
 cp examples/swarm.json ~/.pi/agent/swarm.json     # global config; or <repo>/.pi/swarm.json (trusted projects only)
 ```
 Diagnose your environment any time with `/swarm doctor` (inside pi) or `node scripts/diagnose-prompt.mjs` (headless, no token).
-`swarm.json` (all keys optional): `maxConcurrency` (cap 16), `budgetUsd`, `worktrees`, `gates` (shell commands that must pass), `maxAttempts`, `reviewer` (project role that reviews each task's diff), `customRolesOnly` (default true), `models.{lead,worker,cheap}`, `workerTools`, `preHooks`, `postHooks`, `monitor.{idleWarnSec,idleKillSec,slowPhaseFactor,maxWorkerSec,probe,nudge,tickMs}`, `tmux` (`true` or `{enabled, session, layout: "windows"|"tiled"}`). Agent files take `name`, `description` (both required), `tools`, `model`, `tier: lead|worker|cheap` — see [docs/CUSTOM-AGENTS.md](docs/CUSTOM-AGENTS.md).
+`swarm.json` (all keys optional): `maxConcurrency` (cap 16), `budgetUsd`, `worktrees`, `gates` (shell commands that must pass), `maxAttempts`, `reviewer` (project role that reviews each task's diff; if unset while `reviewPolicy` is `"strict"` a built-in read-only default reviewer is used), `reviewPolicy` (`"strict"` default | `"advisory"`), `customRolesOnly` (default true), `models.{lead,worker,cheap}`, `workerTools`, `workerEnv` (`{allow: [...], deny: [...]}` — extra env names/globs for workers on top of the safe default: PATH/HOME/etc., `PI_*`, `LC_*`, `LANG`, `*_API_KEY`), `preHooks`, `postHooks`, `monitor.{idleWarnSec,idleKillSec,slowPhaseFactor,maxWorkerSec,probe,nudge,tickMs}`, `tmux` (`true` or `{enabled, session, layout: "windows"|"tiled"}`). Agent files take `name`, `description` (both required), `tools`, `model`, `tier: lead|worker|cheap` — see [docs/CUSTOM-AGENTS.md](docs/CUSTOM-AGENTS.md).
 
 ## Typical session
 ```
@@ -187,14 +191,14 @@ Diagnose your environment any time with `/swarm doctor` (inside pi) or `node scr
 Other examples: `examples/workflow-audit.json` (fan-out audit with cold verify), `examples/trading-platform-AGENTS.md` (project rules template).
 
 ## Safety
-Agents never merge; you do (`/swarm merge`). Project config/agents load only in trusted projects. Workers inherit your credentials and file access: limit `tools:` per agent (reviewer/scout are read-only). Set `budget: { usd, tokens }` and `perTask`; start with 2–4 workers. Review is fail-closed by default (`reviewPolicy: "strict"`) and tasks with `files` scopes require worktrees. Headless workers auto-cancel extension dialogs, so extensions that ask for confirmation will be denied inside workers.
+Agents never merge; you do (`/swarm merge`). Project config/agents load only in trusted projects. Workers inherit only a safe environment by default (PATH/HOME/etc., `PI_*`, `LC_*`, `LANG`, `*_API_KEY`) — unrelated secrets from your shell are NOT passed to workers; add explicit exceptions with `workerEnv.allow` in `swarm.json`. File access is not jailed: limit `tools:` per agent (reviewer/scout are read-only) and remember a worktree isolates git state, not the filesystem — swarm verifies after each task that your checkout is untouched and fails the task otherwise. Set `budget: { usd, tokens }` and `perTask`; start with 2–4 workers. Review is fail-closed by default (`reviewPolicy: "strict"`, default built-in reviewer if none configured) and tasks with `files` scopes require worktrees. Headless workers auto-cancel extension dialogs, so extensions that ask for confirmation will be denied inside workers.
 
 ## Status
 Typecheck clean; the test suite (unit, real git, end-to-end vs a scripted fake pi,
 scheduler, ledger, wake control, prompt-visibility, doctor; tmux-real when tmux is
 installed) is green in CI — see the badge at the top. Loads in real pi in all three roles
 (verified headless in CI with and without billion-context); real-model shakedown passed on
-nvidia provider (v0.6.0); v0.7.0's guards are covered by regression tests. Dev-only
+nvidia provider (v0.6.0); v0.7.0's guards and v0.8.0's hardening (default reviewer, strict verdict parsing, rename/self-commit/user-checkout detection, symlink + task-id guards, worker env allowlist, tmux headless fix, merge ignoring swarm-owned dirt) are covered by regression tests plus the scripted live suites (`scripts/dogfood.mjs`, `scripts/redteam.mjs`). Re-run the real-model shakedown before publishing a new major. Dev-only
 `npm audit` notes come from vitest's transitive deps; production dependencies have none.
 Known gaps and open items: `docs/AUDIT-0.6.md` and `docs/ROADMAP.md`.
 

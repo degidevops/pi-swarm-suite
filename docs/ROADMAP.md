@@ -41,16 +41,30 @@
 7. ✅ **Stale abort timer** (N-1) — abort only reaps the turn it targeted.
 8. ✅ **Doc drift** (F-8) — README/ROADMAP synced, hardcoded test counts removed, `docs/AUDIT-0.6.md` added.
 
+## Done in v0.8.0 (see `docs/PROPOSAL-v0.8.md` for the full findings → fixes mapping)
+1. ✅ **Default reviewer** (RT-L1) — `reviewPolicy: "strict"` with no `reviewer` set now runs a built-in read-only default reviewer (`Runtime.defaultReviewer()`), logged as `review_default` and shown by `/swarm doctor`; `reviewPolicy: "advisory"` explicitly disables.
+2. ✅ **Strict verdict parsing** (RT-12) — only a standalone final line `VERDICT: PASS|FAIL` counts; prompt and docs updated.
+3. ✅ **Rename + self-commit detection** (RT-07, RT-08) — task base SHA recorded at task start; scope/review/gates compare `base..HEAD` + dirty tree (`changedPathsSince`/`commitsSince`/`diffTextSince`, `--no-renames` so both rename paths are checked); self-commits fail with `why=self-commit`.
+4. ✅ **Symlink + task-id guards** (RT-14, RT-15) — `swarm_agent` define/remove refuse symlinks (lstat + realpath containment, `wx` create unless `overwrite`); `TaskStore` ids must be `/^\d+$/`.
+5. ✅ **Merge ignores swarm-owned dirt** (DF-07) — `mergeTeam` and the run warning use `dirtyPaths(root, [".pi/swarm/", ".pi/agents/"])`; real dirt still rejects the merge. `ensureExcluded` now also runs with `worktrees:false`.
+6. ✅ **Headless tmux fix** (DF-06) — `TmuxWorker` keeps the poll timer referenced while a turn is pending, unrefs only idle residents; covered by dogfood DF-06.
+7. ✅ **Worker env allowlist** (RT-16) — children get safe vars + `PI_*` + `LC_*`/`LANG` + `*_API_KEY` only; `workerEnv.allow`/`deny` in `swarm.json` extends it (deny wins). Documented that worktrees are NOT a filesystem sandbox (RT-09/RT-10).
+8. ✅ **Informative review errors** (RT-L2) — transcript `review` entry records why the review failed (no output / no verdict line / error, truncated). RT-L3 resume determinism was already covered by `test/e2e.test.ts:278`.
+9. ✅ **Watchdog probe note** (RT-L4) — a quiet worker is probed (`get_state`) before the warning/alert, and the probe result is included in the message.
+10. ✅ **User-checkout detection** (RT-09/RT-10 mitigation, detection only) — `runTeam` snapshots the user's HEAD + dirt (outside `.pi/swarm/`, `.pi/agents/`) and fails the task with `why=user-checkout` plus a lead alert when a worker moved it. Prevention still needs a real sandbox.
+
 ## v0.8 proposal
 Hasil dog-food + red-team dengan model nyata (v0.7.0) dirangkum di
 [`docs/PROPOSAL-v0.8.md`](PROPOSAL-v0.8.md) — 4 temuan live (RT-L1…L4) + 10 temuan
-scripted (DF-06/07, RT-07…16) dengan rencana prioritas perbaikan.
+scripted (DF-06/07, RT-07…16); **semua item rencana v0.8 sudah diimplementasikan di v0.8.0**
+(lihat "Done in v0.8.0" di atas). Suite scripted: `node scripts/dogfood.mjs` 7/7 PASS,
+`node scripts/redteam.mjs` 19 PASS + 2 KNOWN (RT-09/RT-10 — mitigasi deteksi, belum sandbox).
 
 ## Open (v0.8+ candidates, roughly in order)
 1. ⬜ **Resident hygiene** (N-2) — `resident: { maxTasks, maxTokens, recycleOn }` with a handover summary instead of unbounded context; session per turn for `/swarm tail` (N-4).
 2. ⬜ **Uniform guarantees across modes** (F-6) — `verify: { gates, reviewer, scope }` for delegate/workflow; workflow journal keys include repo state; `onFanoutFailure` policy.
 3. ⬜ **Worktree bootstrap** (F-7, N-5) — `worktreeSetup` link/copy/run, worktree root outside the repo, `cleanIgnored`.
-4. ⬜ **Sandbox & env allowlist** (I) — env allowlist, tool ceiling per role, path jail for child tools, secret scan on diff, optional bwrap/firejail/docker with honest `doctor` reporting.
+4. ⬜ **Sandbox** (I, sisa dari RT-09/RT-10/16) — env allowlist sudah ada (v0.8.0); yang masih kurang: tool ceiling per role, path jail for child tools, secret scan on diff, optional bwrap/firejail/docker with honest `doctor` reporting. Deteksi perubahan checkout user sudah ada; pencegahan penuh butuh sandbox.
 5. ⬜ **Provider backoff** (E follow-up) — per-provider limits, 429/5xx exponential backoff with jitter.
 6. ⬜ **Budget reservation** (D follow-up) — estimate before launch from the ledger's own history.
 7. ⬜ **Merge bisect** — when an integration gate fails after N branches, bisect the queue.

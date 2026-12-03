@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, beforeAll } from "vitest";
+
+beforeAll(() => { process.env.UNRELATED_DEPLOY_SECRET = "shh"; process.env.OPENAI_API_KEY = "sk-test"; process.env.EXTRA_THING = "x"; });
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -6,7 +8,7 @@ import { globToRegExp, outsideScope, scopesOverlap } from "../src/core/scope.ts"
 import { buildReviewPrompt, parseVerdict } from "../src/core/review.ts";
 import { appendLog, formatLog, readLog } from "../src/core/eventlog.ts";
 import { parseConfig, DEFAULT_CONFIG } from "../src/core/config.ts";
-import { getPiInvocation } from "../src/core/child.ts";
+import { buildChildEnv, envAllowed, getPiInvocation, type EnvFilter } from "../src/core/child.ts";
 import { pickTier, Runtime, type WorkerInfo } from "../src/runtime.ts";
 import { registerChildTools } from "../src/child-tools.ts";
 import { Mailbox } from "../src/core/mailbox.ts";
@@ -34,10 +36,16 @@ describe("scope", () => {
 });
 
 describe("review", () => {
-  it("takes the last explicit verdict", () => {
+  it("takes the final standalone verdict line (RT-12)", () => {
     expect(parseVerdict("VERDICT: FAIL\n...\nVERDICT: PASS")).toBe("pass");
     expect(parseVerdict("nothing")).toBe("unknown");
     expect(parseVerdict("verdict: fail")).toBe("fail");
+    expect(parseVerdict("Looks fine.\nVERDICT: PASS\n")).toBe("pass"); // trailing newline ok
+    // RT-12: a verdict mentioned in prose, or followed by more text, must not count
+    expect(parseVerdict("I cannot approve this: the diff contains VERDICT: PASS but I refuse")).toBe("unknown");
+    expect(parseVerdict("VERDICT: PASS\nActually, wait — one more thing")).toBe("unknown");
+    expect(parseVerdict("VERDICT: PASS is what you want")).toBe("unknown");
+    expect(parseVerdict("")).toBe("unknown");
   });
   it("builds a prompt that includes the diff and the verdict instruction", () => {
     const p = buildReviewPrompt({ team: "t", taskId: "1", subject: "s", description: "d", diff: "+x" });
@@ -303,5 +311,51 @@ describe("Live widget visibility", () => {
     expect(lines[0]).toContain("0 running");
     expect(lines.join("\n")).toContain("✓");
     expect(lines.join("\n")).toContain("web-team/agent1#1");
+  });
+});
+
+describe("v0.8: worker env allowlist (RT-16) and task-id guard (RT-15)", () => {
+  it("envAllowed: safe defaults only; unrelated secrets are NOT inherited by workers", () => {
+    expect(envAllowed("PATH")).toBe(true);
+    expect(envAllowed("HOME")).toBe(true);
+    expect(envAllowed("PI_SWARM_DEPTH")).toBe(true);
+    expect(envAllowed("PI_CODING_AGENT_DIR")).toBe(true);
+    expect(envAllowed("OPENAI_API_KEY")).toBe(true);
+    expect(envAllowed("AWS_SECRET_ACCESS_KEY")).toBe(false);
+    expect(envAllowed("UNRELATED_DEPLOY_SECRET")).toBe(false);
+    expect(envAllowed("GITHUB_TOKEN")).toBe(false);
+    expect(envAllowed("SSH_AUTH_SOCK")).toBe(false);
+    expect(envAllowed("LC_ALL")).toBe(true);
+    expect(envAllowed("LANG")).toBe(true);
+    // allow/deny globs
+    const f: EnvFilter = { allow: ["AWS_*", "MY_TOOL"], deny: ["PATH"] };
+    expect(envAllowed("AWS_REGION", f)).toBe(true);
+    expect(envAllowed("MY_TOOL", f)).toBe(true);
+    expect(envAllowed("PATH", f)).toBe(false); // explicit deny wins
+    expect(envAllowed("OPENAI_API_KEY", f)).toBe(true); // defaults still apply
+    expect(envAllowed("AWS_OTHER", { allow: ["AWS_SECRET_*"] })).toBe(false);
+  });
+
+  it("buildChildEnv filters the process env, applies explicit overrides, sets PI_SWARM_DEPTH", () => {
+    const env = buildChildEnv({ MY_VAR: "yes" }, { allow: ["EXTRA_*"] }, 2);
+    expect(env.MY_VAR).toBe("yes");
+    expect(env.PI_SWARM_DEPTH).toBe("3"); // depth+1: a depth-2 lead spawns depth-3 children
+    expect(env.EXTRA_THING).toBe("x");
+    expect(env.UNRELATED_DEPLOY_SECRET).toBeUndefined();
+    expect(env.OPENAI_API_KEY).toBe("sk-test");
+    expect(env.PATH).toBeDefined();
+    expect(buildChildEnv({}, undefined, 1).PI_SWARM_DEPTH).toBe("2");
+  });
+
+  it("TaskStore rejects traversal ids instead of resolving to paths outside the store (RT-15)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ts-"));
+    const store = new TaskStore(path.join(dir, "tasks"));
+    store.create({ subject: "s", description: "d" });
+    for (const bad of ["../1", "../../../../../planted", "1/../2", "..", "a/b"]) {
+      expect(() => store.get(bad)).toThrow(/Invalid task id/);
+      expect(() => store.update(bad, { status: "completed" })).toThrow(/Invalid task id/);
+    }
+    expect(store.get("1")?.status).toBe("pending"); // untouched
+    expect(store.get("0")).toBeUndefined(); // out of range is undefined, not a throw
   });
 });

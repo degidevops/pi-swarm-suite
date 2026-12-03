@@ -185,6 +185,8 @@ const scenarios = [
                 { tool: "team_message", args: { to: "lead", text: "HANDOFF-FROM-BO", kind: "handoff" } },
                 { text: "told the lead" },
               ],
+              // v0.8: the DEFAULT reviewer runs on every team task (RT-L1) — script its verdict.
+              "review:TALK": [{ text: "Nothing suspicious.\nVERDICT: PASS" }],
             },
           },
         },
@@ -261,7 +263,11 @@ const scenarios = [
               { tool: "swarm_team", args: { action: "create", name: "flow", teammates: [{ name: "cy", agent: "maker" }], tasks: [{ subject: "file", description: "<<FLOW>> Create flow.txt" }] } },
               { tool: "swarm_team", args: { action: "run", name: "flow" } },
             ],
-            workers: { FLOW: [{ tool: "write", args: { path: "flow.txt", content: "flow\n" } }, { text: "done" }] },
+            workers: {
+              FLOW: [{ tool: "write", args: { path: "flow.txt", content: "flow\n" } }, { text: "done" }],
+              // v0.8: the DEFAULT reviewer runs on every team task (RT-L1) — script its verdict.
+              "review:FLOW": [{ text: "Trivial file.\nVERDICT: PASS" }],
+            },
           },
         },
         async ({ sandbox, run }) => {

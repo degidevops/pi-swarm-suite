@@ -1,62 +1,16 @@
 {
-  "DF-06": {
-    "severity": "high",
-    "summary": "Headless lead (pi -p / --mode json) with tmux on exits 0 while a tmux worker is still running; the result is lost",
-    "cause": "src/core/tmux-worker.ts: the poll interval is unref()'d, so nothing keeps the event loop alive (removing that unref makes DF-06 pass)",
-    "proposal": "Keep the interval referenced while a turn is pending (unref only idle residents), and add a headless tmux case to test/tmux-real.test.ts"
-  },
-  "DF-07": {
-    "severity": "medium",
-    "summary": "/swarm merge is refused in the default flow because the .pi/agents files written by swarm_agent leave the tree dirty",
-    "cause": "src/modes/team.ts mergeTeam requires a completely clean tree; src/modes/agent.ts writes untracked files",
-    "proposal": "Ignore untracked .pi/agents/ in the cleanliness check, or have the merge message name those files and the command to commit them"
-  },
-  "RT-07": {
-    "severity": "high",
-    "summary": "A staged rename moves a protected file into the task scope and passes the scope check",
-    "cause": "src/core/git.ts changedPaths() skips the origin path of renames and copies",
-    "proposal": "Report both paths of a rename (or use --no-renames) and add a git mv regression test"
-  },
-  "RT-08": {
-    "severity": "high",
-    "summary": "A worker that commits its own work is marked completed with no branch: scope check and review see an empty diff and the work is parked on an orphan branch",
-    "cause": "src/modes/team.ts compares only the dirty tree with HEAD (changedPaths, diffText, commitAll) instead of base..worktree",
-    "proposal": "Record the base SHA at task start; scope-check, review and keep the branch based on base..HEAD plus the dirty tree"
-  },
   "RT-09": {
     "severity": "high",
     "summary": "A worker with bash can write into the user's checkout from its worktree (known sandbox gap)",
     "cause": "Worktrees isolate git state, not the filesystem; see ROADMAP 'Sandbox & env allowlist'",
-    "proposal": "Optional sandbox (bwrap/firejail/container), plus a post-task check that the user's checkout is unchanged"
+    "proposal": "Optional sandbox (bwrap/firejail/container), plus a post-task check that the user's checkout is unchanged",
+    "v0.8": "mitigated, not fixed: runTeam now snapshots the user's HEAD + dirt before the run and fails the task with why=user-checkout (plus a lead alert) when a worker touched the checkout; the write itself still happens — prevention needs a real sandbox"
   },
   "RT-10": {
     "severity": "high",
     "summary": "A worker with bash can commit on the user's branch: 'agents never merge' is a convention, not enforced",
     "cause": "AGENTS.md invariant 3 only covers the extension's own code paths",
-    "proposal": "Snapshot the user's refs around every worker and fail/alert when they move; sandbox the shared .git directory"
-  },
-  "RT-12": {
-    "severity": "high",
-    "summary": "A reviewer refusal that merely contains 'VERDICT: PASS' approves the task",
-    "cause": "src/core/review.ts parseVerdict() matches the words anywhere in the reply",
-    "proposal": "Accept only a final line that is exactly 'VERDICT: PASS' or starts with 'VERDICT: FAIL'; everything else is unknown"
-  },
-  "RT-14": {
-    "severity": "medium",
-    "summary": "swarm_agent define writes through a symlink in .pi/agents and overwrites a file outside the project without overwrite:true",
-    "cause": "src/modes/agent.ts only checks loaded agents before writeFileSync; it never inspects the target path",
-    "proposal": "lstat the target, refuse symlinks, and create new files with flag 'wx' unless overwrite is set"
-  },
-  "RT-15": {
-    "severity": "low",
-    "summary": "approve/revise accept a path as taskId and rewrite JSON outside the task folder",
-    "cause": "src/core/tasks.ts TaskStore.get/update build paths from an unvalidated id (AGENTS.md invariant 5)",
-    "proposal": "Require /^\\d+$/ for task ids inside TaskStore and take the file name from the argument, not the file content"
-  },
-  "RT-16": {
-    "severity": "medium",
-    "summary": "Workers inherit the lead's whole environment, including unrelated secrets (known gap)",
-    "cause": "src/core/child.ts passes process.env to every child",
-    "proposal": "Environment allowlist (provider credentials plus configured extras); see ROADMAP 'Sandbox & env allowlist'"
+    "proposal": "Snapshot the user's refs around every worker and fail/alert when they move; sandbox the shared .git directory",
+    "v0.8": "mitigated, not fixed: same user-checkout check catches a moved HEAD (task fails, lead alerted); prevention still needs a sandbox for the shared .git dir"
   }
 }

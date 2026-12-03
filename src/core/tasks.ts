@@ -39,6 +39,8 @@ export class TaskStore {
   }
 
   private file(id: string): string {
+    // RT-15: task ids become file paths — only plain numbers may be used as ids.
+    if (!/^\d+$/.test(id)) throw new Error(`Invalid task id "${id}": only digits are allowed.`);
     return path.join(this.dir, `${id}.json`);
   }
 
@@ -82,8 +84,9 @@ export class TaskStore {
   }
 
   get(id: string): TaskRecord | undefined {
+    const f = this.file(id); // throws on invalid (traversal) ids, outside the try below
     try {
-      return JSON.parse(fs.readFileSync(this.file(id), "utf-8")) as TaskRecord;
+      return JSON.parse(fs.readFileSync(f, "utf-8")) as TaskRecord;
     } catch {
       return undefined;
     }

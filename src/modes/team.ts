@@ -12,7 +12,11 @@ import { formatGateFailure, runGates } from "../core/gates.ts";
 import { appendLog } from "../core/eventlog.ts";
 import { buildReviewPrompt, parseVerdict } from "../core/review.ts";
 import { diffSnapshots, outsideScope, scopesOverlap } from "../core/scope.ts";
-import { branchExists, changedPaths, commitAll, createWorktree, deleteBranch, diffText, git, identityArgs, isClean, mergeBranchesInto, removeWorktree, repoRoot, safeDeleteBranch, createHomeWorktree, startTaskBranch, releaseTaskBranch, headSha } from "../core/git.ts";
+import { branchExists, changedPaths, changedPathsSince, commitsSince, commitAll, createWorktree, deleteBranch, diffTextSince, dirtyPaths, ensureExcluded, git, identityArgs, mergeBranchesInto, removeWorktree, repoRoot, safeDeleteBranch, createHomeWorktree, startTaskBranch, releaseTaskBranch, headSha } from "../core/git.ts";
+
+/** Paths changed since the task base, minus swarm's own state (never "work" — see invariant 7). */
+const taskPathsSince = (cwd: string, base: string) => changedPathsSince(cwd, base).then((ps) => ps.filter((p) => !p.startsWith(".pi/swarm/")));
+// isClean is intentionally not imported anymore: mergeTeam ignores swarm-owned dirt via dirtyPaths (DF-07).
 import { formatOutcomes, runMergeQueue, type QueueOutcome } from "../core/merge-queue.ts";
 import { appendTranscript, readTranscript, transcriptDir } from "../core/transcript.ts";
 import { assertSafeName, formatTokens, formatUsd, sleep, truncate } from "../core/util.ts";
@@ -187,10 +191,21 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
 
   const root = cfg.worktrees ? await repoRoot(rt.cwd) : undefined;
   if (cfg.worktrees && !root) throw new Error("worktrees are enabled but this directory is not a git repository. Run `git init` or set worktrees:false in swarm.json.");
+  // Invariant 7: swarm state under .pi/swarm/ is always excluded from git status — also with
+  // worktrees:false (no worktree is created, so ensureExcluded would otherwise never run and the
+  // team's own log/presence files would show up as untracked dirt in the user's checkout).
+  const anyRoot = root ?? (await repoRoot(rt.cwd));
+  if (anyRoot) await ensureExcluded(anyRoot);
   if (!root && store.list().some((t) => t.scope?.length)) {
     throw new Error("tasks with `files` scopes require worktrees:true — without a per-task worktree the scope cannot be enforced. Enable worktrees in swarm.json or remove the files globs.");
   }
-  if (root && !(await isClean(root))) tick("warning: working tree has uncommitted changes; worktrees start from the last commit and will not include them.");
+  // DF-07: swarm's own state and freshly written role files are not "dirt" for our purposes.
+  if (root && (await dirtyPaths(root, [".pi/swarm/", ".pi/agents/"])).dirty.length)
+    tick("warning: working tree has uncommitted changes (outside .pi/); worktrees start from the last commit and will not include them.");
+  // RT-09/RT-10: remember the user's checkout so we can detect a worker touching it from a
+  // worktree (worktrees isolate git state, NOT the filesystem — a bash worker can still
+  // write/commit through absolute paths into the user's repository).
+  const userState0 = root ? { head: await headSha(root), dirty: (await dirtyPaths(root, [".pi/swarm/", ".pi/agents/"])).dirty } : undefined;
 
   const resumed = store.resetStale();
   // F-5: teammates above maxConcurrency now QUEUE on the global scheduler instead of being silently dropped.
@@ -199,7 +214,13 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
     tick(`warning: ${mates.length} teammates but maxConcurrency=${cfg.maxConcurrency} — the extra teammates queue and take turns instead of running in parallel.`);
   }
   for (const m of mates) rt.resolveAgent(m.agent); // validate before spawning anything
-  const reviewer = cfg.reviewer ? rt.resolveAgent(cfg.reviewer) : undefined;
+  // RT-L1: reviewPolicy "strict" (the default) must never silently skip review. With no
+  // `reviewer` configured, fall back to a built-in READ-ONLY inline reviewer — loudly.
+  const reviewer = cfg.reviewer ? rt.resolveAgent(cfg.reviewer) : cfg.reviewPolicy === "advisory" ? undefined : rt.defaultReviewer();
+  if (reviewer && !cfg.reviewer) {
+    appendLog(log, "review_default", { note: "reviewPolicy=strict but no `reviewer` in swarm.json — using the built-in read-only inline reviewer; set `reviewer` to a project role to customise" });
+    tick("note: reviewPolicy=strict with no configured reviewer — using the built-in read-only reviewer (set `reviewer` in .pi/swarm.json to use your own role).");
+  }
   appendLog(log, "run_start", { mates: mates.map((m) => m.name), resumed });
   // F-5: refuse to double-run the same team from two live pi sessions (the old running.json
   // of a dead session is stale and ignored — presence.ts uses the same PID liveness check).
@@ -361,6 +382,10 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
           if (!m.ok) return void store.fail(task.id, m.error ?? "dependency merge failed");
         }
       }
+      // RT-08: the base of THIS task = worktree HEAD after branch start + dependency merges.
+      // Anything committed on top of it (base..HEAD) is the worker's own doing, and all
+      // scope/review checks below look at base..worktree instead of HEAD..worktree.
+      const taskBase = (await headSha(cwd)) ?? "HEAD";
 
       let feedback: string | undefined;
       let lastError = "";
@@ -432,9 +457,35 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
         appendTranscript(rt.cwd, team.name, {
           ts: Date.now(), type: "attempt", taskId: task.id, mate: mate.name, attempt, output: truncate(res.output, 2000),
         });
-        // file-ownership enforcement
+        // RT-08: reject a worker that committed its own work — committed changes would
+        // otherwise be invisible to HEAD-relative checks and parked on an orphan branch.
+        if (wtPath) {
+          const selfCommits = await commitsSince(cwd, taskBase);
+          if (selfCommits.length) {
+            lastError = `You committed your own work (${selfCommits.length} commit(s) on top of the task base). Never commit inside a task: the lead commits task work itself. Undo with \`git reset --soft ${taskBase.slice(0, 12)}\` and leave the changes uncommitted.`;
+            feedback = lastError;
+            appendTranscript(rt.cwd, team.name, { ts: Date.now(), type: "attempt", taskId: task.id, mate: mate.name, attempt, error: lastError });
+            appendLog(log, "attempt_failed", { task: task.id, attempt, why: "self-commit", commits: selfCommits.length });
+            continue;
+          }
+        }
+        // RT-09/RT-10: verify the user's checkout is untouched (worktree ≠ filesystem sandbox).
+        if (root && userState0) {
+          const headNow = await headSha(root);
+          const newDirty = (await dirtyPaths(root, [".pi/swarm/", ".pi/agents/"])).dirty.filter((p) => !userState0.dirty.includes(p));
+          if (headNow !== userState0.head || newDirty.length) {
+            const why = [headNow !== userState0.head ? "HEAD moved" : "", newDirty.length ? `new dirty files: ${newDirty.join(", ")}` : ""].filter(Boolean).join("; ");
+            lastError = `The user's checkout changed during your task (${why}). Workers must stay inside their own worktree — absolute paths into the user's repository bypass worktree isolation.`;
+            feedback = lastError;
+            appendTranscript(rt.cwd, team.name, { ts: Date.now(), type: "attempt", taskId: task.id, mate: mate.name, attempt, error: lastError });
+            appendLog(log, "attempt_failed", { task: task.id, attempt, why: "user-checkout", headMoved: headNow !== userState0.head, files: newDirty });
+            rt.alert("message", team.name, `⚠ task ${task.id}: the user's checkout was modified from inside a worker worktree (${why}). Worktrees isolate git state only — stay inside your worktree.`);
+            continue;
+          }
+        }
+        // file-ownership enforcement (RT-07/RT-08: base-relative, renames report both paths)
         if (task.scope?.length && wtPath) {
-          const bad = outsideScope(await changedPaths(wtPath), task.scope, cfg.scopeAllow);
+          const bad = outsideScope(await taskPathsSince(wtPath, taskBase), task.scope, cfg.scopeAllow);
           if (bad.length) {
             lastError = `You modified files outside your allowed scope (${task.scope.join(", ")}): ${bad.join(", ")}. Revert those changes and keep to your scope.`;
             feedback = lastError;
@@ -462,8 +513,8 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
         // is forced read-only regardless of what its agent file allows.
         // diffText stages everything first (worktrees): take the pre-review snapshot AFTER that, so the
         // snapshot and the post-review one see the same index state and are comparable.
-        const diff = await diffText(cwd, !!wtPath);
-        const preReview = await changedPaths(cwd);
+        const diff = await diffTextSince(cwd, taskBase, !!wtPath);
+        const preReview = await taskPathsSince(cwd, taskBase);
         if (reviewer) {
           const reviewTools = cfg.reviewerBash ? ["read", "grep", "find", "ls", "bash"] : ["read", "grep", "find", "ls"];
           const reviewPrompt = buildReviewPrompt({ team: team.name, taskId: task.id, subject: task.subject, description: task.description, diff });
@@ -487,10 +538,18 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
           }
           const verdict = rv ? parseVerdict(rv.output) : "unknown";
           reviewNote = rv ? truncate(rv.output, 1500) : `(review unavailable: ${truncate(reviewError, 200)})`;
+          // RT-L2: a silent review failure must be self-explaining in the transcript.
+          const reviewErr = rv
+            ? !rv.output.trim()
+              ? "reviewer produced no output"
+              : verdict === "unknown"
+                ? "no standalone `VERDICT: PASS|FAIL` line as the very last line of the reply"
+                : undefined
+            : truncate(reviewError, 300);
           appendTranscript(rt.cwd, team.name, {
             ts: Date.now(), type: "review", taskId: task.id, mate: mate.name, attempt, verdict,
             output: rv ? truncate(rv.output, 2000) : undefined,
-            error: rv ? undefined : truncate(reviewError, 300),
+            error: reviewErr,
           });
           if (verdict === "fail") {
             lastError = `Independent review FAILED:\n${rv?.output ?? ""}`;
@@ -508,7 +567,7 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
           }
           if (verdict === "unknown") reviewNote = `(reviewer gave no explicit verdict) ${reviewNote}`;
           // Files changed during review invalidate the review evidence — reject regardless of policy.
-          const touchedDuringReview = diffSnapshots(preReview, await changedPaths(cwd));
+          const touchedDuringReview = diffSnapshots(preReview, await taskPathsSince(cwd, taskBase));
           if (touchedDuringReview.length) {
             lastError = `Files changed during review (${touchedDuringReview.join(", ")}); the review evidence is invalid. Never modify files while or after the reviewer runs.`;
             feedback = lastError;
@@ -528,7 +587,7 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
             continue;
           }
           // Hooks may have modified files: if they did, the reviewed state is gone — re-run the gates.
-          if (cfg.gates.length && diffSnapshots(preReview, await changedPaths(cwd)).length) {
+          if (cfg.gates.length && diffSnapshots(preReview, await taskPathsSince(cwd, taskBase)).length) {
             const g2 = await runGates(cfg.gates, cwd, signal);
             if (!g2.ok) {
               lastError = `post-hooks changed files and the last-mile gate failed: ${formatGateFailure(g2)}`;
@@ -542,7 +601,7 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
 
         // Final file-ownership check as a safety net (gates/hooks may produce files).
         if (task.scope?.length && wtPath) {
-          const bad = outsideScope(await changedPaths(wtPath), task.scope, cfg.scopeAllow);
+          const bad = outsideScope(await taskPathsSince(wtPath, taskBase), task.scope, cfg.scopeAllow);
           if (bad.length) {
             lastError = `You modified files outside your allowed scope (${task.scope.join(", ")}): ${bad.join(", ")}. Revert those changes and keep to your scope.`;
             feedback = lastError;
@@ -619,10 +678,14 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
 export async function mergeTeam(rt: Runtime, name: string): Promise<string> {
   const root = await repoRoot(rt.cwd);
   if (!root) throw new Error("not a git repository");
-  if (!(await isClean(root))) throw new Error("working tree is not clean; commit or stash first");
   const dir = teamDir(rt.cwd, name);
   const store = new TaskStore(path.join(dir, "tasks"));
   const log = teamLog(rt.cwd, name);
+  // DF-07: swarm's own state (.pi/swarm/) and freshly written role files (.pi/agents/) must not
+  // block the merge; any OTHER dirt still does.
+  const { dirty, ignored } = await dirtyPaths(root, [".pi/swarm/", ".pi/agents/"]);
+  if (dirty.length) throw new Error(`working tree is not clean (${dirty.join(", ")}); commit or stash first`);
+  if (ignored.length) appendLog(log, "merge_ignored_dirt", { files: ignored });
   const entries = store
     .list()
     .filter((t) => t.status === "completed" && t.branch)
@@ -666,6 +729,7 @@ export async function mergeTeam(rt: Runtime, name: string): Promise<string> {
       ``,
       `Your branch: ${update}.`,
     ];
+    if (ignored.length) lines.push(`(ignored swarm-owned untracked files: ${ignored.join(", ")} — commit them if you want them tracked, e.g. .pi/agents roles)`);
     if (update.includes("NOT updated")) lines.push(`Integration branch kept: ${integration} (delete it after you are done).`);
     return lines.join("\n");
   } finally {

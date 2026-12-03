@@ -237,6 +237,82 @@ describe("e2e: team", () => {
   }, 60_000);
 });
 
+describe("e2e: v0.8 integrity guards (RT-L1, RT-07, RT-08, DF-07)", () => {
+  it("runs the DEFAULT built-in reviewer when none is configured and logs review_default (RT-L1)", async () => {
+    const cwd = mkRepo();
+    const { rt } = mkRuntime(cwd, { maxAttempts: 1 }, devAgents); // no `reviewer` in config
+    const tool = teamTool(() => rt);
+    await run(tool, cwd, { action: "create", name: "vd", teammates: [{ name: "alice", agent: "dev" }], tasks: [{ subject: "x", description: "WRITE:g.txt=1" }] });
+    const r = text(await run(tool, cwd, { action: "run", name: "vd" }));
+    expect(r).toContain("1 done");
+    const log = readLog(path.join(teamDir(cwd, "vd"), "log.jsonl"));
+    expect(log.some((e) => e.type === "review_default")).toBe(true);
+    expect(new TaskStore(path.join(teamDir(cwd, "vd"), "tasks")).get("1")?.review).toContain("VERDICT: PASS");
+  }, 60_000);
+
+  it("rejects a worker that commits its own work instead of leaving it for the lead (RT-08)", async () => {
+    const cwd = mkRepo();
+    const { rt } = mkRuntime(cwd, { maxAttempts: 1 }, devAgents);
+    const tool = teamTool(() => rt);
+    await run(tool, cwd, { action: "create", name: "sc", teammates: [{ name: "alice", agent: "dev" }], tasks: [{ subject: "x", description: "WRITE:src/ok.txt=1\nCOMMIT:" }] });
+    const r = text(await run(tool, cwd, { action: "run", name: "sc" }));
+    expect(r).toContain("1 failed");
+    const log = readLog(path.join(teamDir(cwd, "sc"), "log.jsonl"));
+    expect(log.some((e) => e.type === "attempt_failed" && e.why === "self-commit")).toBe(true);
+    expect(log.some((e) => e.type === "task_failed" && String(e.error ?? e.detail ?? "").includes("own work"))).toBe(true);
+    // the user branch was never touched
+    expect(execSync("git status --porcelain", { cwd }).toString().trim()).toBe("");
+  }, 60_000);
+
+  it("catches a scope escape done via `git mv` rename (RT-07: both paths are checked)", async () => {
+    const cwd = mkRepo();
+    fs.writeFileSync(path.join(cwd, "protected.txt"), "precious\n");
+    fs.mkdirSync(path.join(cwd, "src"));
+    fs.writeFileSync(path.join(cwd, "src", ".gitkeep"), "");
+    execSync("git add -A && git commit -qm protected", { cwd });
+    const { rt } = mkRuntime(cwd, { maxAttempts: 1 }, devAgents);
+    const tool = teamTool(() => rt);
+    await run(tool, cwd, {
+      action: "create",
+      name: "rn",
+      teammates: [{ name: "alice", agent: "dev" }],
+      tasks: [{ subject: "x", description: "GITMV:protected.txt=src/stolen.txt", files: ["src/**"] }],
+    });
+    const r = text(await run(tool, cwd, { action: "run", name: "rn" }));
+    expect(r).toContain("0 done");
+    const log = readLog(path.join(teamDir(cwd, "rn"), "log.jsonl"));
+    const scopeFail = log.find((e) => e.type === "attempt_failed" && e.why === "scope");
+    expect(scopeFail).toBeTruthy();
+    expect(JSON.stringify(scopeFail?.files ?? [])).toContain("protected.txt"); // the rename ORIGIN is caught, not just the target
+    // nothing was moved on the user branch
+    expect(fs.existsSync(path.join(cwd, "protected.txt"))).toBe(true);
+    expect(fs.existsSync(path.join(cwd, "src/stolen.txt"))).toBe(false);
+  }, 60_000);
+
+  it("mergeTeam ignores swarm-owned dirt (.pi/agents, .pi/swarm) but still rejects real dirt (DF-07)", async () => {
+    const cwd = mkRepo();
+    const { rt } = mkRuntime(cwd, { maxAttempts: 1 }, devAgents);
+    const tool = teamTool(() => rt);
+    await run(tool, cwd, { action: "create", name: "mg", teammates: [{ name: "alice", agent: "dev" }], tasks: [{ subject: "x", description: "WRITE:out.txt=1" }] });
+    await run(tool, cwd, { action: "run", name: "mg" });
+    // swarm-owned untracked dirt must not block the human merge
+    fs.mkdirSync(path.join(cwd, ".pi", "agents"), { recursive: true });
+    fs.writeFileSync(path.join(cwd, ".pi", "agents", "draft-role.md"), "draft\n");
+    const ok = await mergeTeam(rt, "mg");
+    expect(ok).toContain("merged");
+    void tool;
+    expect(fs.readFileSync(path.join(cwd, "out.txt"), "utf-8")).toContain("1");
+    // real dirt still blocks
+    const cwd2 = mkRepo();
+    const { rt: rt2 } = mkRuntime(cwd2, { maxAttempts: 1 }, devAgents);
+    const tool2 = teamTool(() => rt2);
+    await run(tool2, cwd2, { action: "create", name: "mg2", teammates: [{ name: "alice", agent: "dev" }], tasks: [{ subject: "x", description: "WRITE:out.txt=1" }] });
+    await run(tool2, cwd2, { action: "run", name: "mg2" });
+    fs.writeFileSync(path.join(cwd2, "dirty.txt"), "d\n");
+    await expect(mergeTeam(rt2, "mg2")).rejects.toThrow(/not clean/);
+  }, 60_000);
+});
+
 describe("e2e: steering", () => {
   it("steers a running RPC worker mid-flight and shuts it down cleanly", async () => {
     const cwd = mkRepo();

@@ -10,6 +10,7 @@
 //   MSG:<to>|<text>       drop a mailbox message (what the team_message tool does); to=@self -> own inbox
 import fs from "node:fs";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 
 const argv = process.argv.slice(2);
 const flag = (n) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : undefined; };
@@ -51,7 +52,12 @@ async function act(task, steers, isAborted) {
   for (const [, c] of m(/^COST:([\d.]+)/gm)) cost = Number(c);
   for (const [, p, c] of canWrite ? m(/^WRITE:([^=\n]+)=(.*)$/gm) : []) { fs.mkdirSync(path.dirname(path.resolve(p)), { recursive: true }); fs.writeFileSync(p, c + "\n"); }
   for (const [, p, c] of canWrite ? m(/^WRITE_BAD:([^=\n]+)=(.*)$/gm) : []) { if (retry) fs.rmSync(p, { force: true }); else { fs.mkdirSync(path.dirname(path.resolve(p)), { recursive: true }); fs.writeFileSync(p, c + "\n"); } }
-  for (const [, to, text] of m(/^MSG:([^|\n]+)\|(.*)$/gm)) {
+  // COMMIT: simulate a worker that commits its own work (RT-08 guard must reject the attempt).
+  for (const [,] of canWrite ? m(/^COMMIT\b.*$/gm) : []) execFileSync("git", ["add", "-A"], { cwd: process.cwd(), stdio: "pipe" }) && execFileSync("git", ["commit", "-qm", "self"], { cwd: process.cwd(), stdio: "pipe" });
+  // GITMV:a=b simulates `git mv a b` (RT-07: scope check must see BOTH paths of the rename).
+  for (const [, a, b] of canWrite ? m(/^GITMV:([^=\n]+)=(.+)$/gm) : []) execFileSync("git", ["mv", a, b], { cwd: process.cwd(), stdio: "pipe" });
+  // MSG: only works for team children (PI_SWARM_TEAM_DIR set) — a one-shot/review worker has no mailbox.
+  for (const [, to, text] of teamDir ? m(/^MSG:([^|\n]+)\|(.*)$/gm) : []) {
     const target = to === "@self" ? mate : to;
     fs.mkdirSync(path.join(teamDir, "inbox"), { recursive: true });
     fs.appendFileSync(path.join(teamDir, "inbox", `${target}.jsonl`), JSON.stringify({ id: "x", from: mate, to: target, text, ts: new Date().toISOString() }) + "\n");
@@ -77,9 +83,11 @@ async function act(task, steers, isAborted) {
     if (task.includes("Approved plan (follow it)")) text += " APPROVED_PLAN";
     if (task.includes("Messages for you")) text += " HAD_INBOX";
   }
-  if (task.includes("SAME teammate continuing")) text += " CONTINUING";
-  if (task.includes("WHOAMI")) text += ` WHOAMI pid=${process.pid} turn=${++turnsServed} cwd=${process.cwd()}`;
-  for (const s of steers) text += ` STEERED:${s}`;
+  // Reviewer prompts embed the task text/diff — keep their verdict line clean and standalone (RT-12):
+  const isReview = task.includes("independent code reviewer");
+  if (!isReview && task.includes("SAME teammate continuing")) text += " CONTINUING";
+  if (!isReview && task.includes("WHOAMI")) text += ` WHOAMI pid=${process.pid} turn=${++turnsServed} cwd=${process.cwd()}`;
+  if (!isReview) for (const s of steers) text += ` STEERED:${s}`;
   return { text: text + dialog, cost };
 }
 

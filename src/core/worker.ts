@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { type Usage, type WorkerResult, emptyUsage } from "../types.ts";
-import { prepareChild } from "./child.ts";
+import { type EnvFilter, prepareChild } from "./child.ts";
 import { tail } from "./util.ts";
 
 export { DEPTH_ENV } from "./child.ts";
@@ -17,6 +17,8 @@ export interface WorkerOptions {
   depth: number;
   extPath?: string;
   env?: Record<string, string>;
+  /** RT-16: env allow/deny filter applied to the inherited environment. */
+  envFilter?: EnvFilter;
   /** Session directory for workers that persist across sessions (ROADMAP #3). */
   sessionDir?: string;
   /** Resident mode: the process stays alive after a task and runs further tasks via `turn()`. `task` is unused. */

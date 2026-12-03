@@ -262,6 +262,25 @@ export class Runtime {
     };
   }
 
+  /**
+   * RT-L1: the built-in READ-ONLY reviewer used when reviewPolicy is "strict" (the default) but no
+   * `reviewer` is configured in swarm.json — strict must never silently skip review. Inline source,
+   * so it also works with customRolesOnly. Callers must announce its use (log/doctor/summary).
+   */
+  defaultReviewer(): AgentDef {
+    const a = this.inlineAgent(undefined, {
+      role: [
+        "You are the DEFAULT independent reviewer (active because reviewPolicy=strict but no `reviewer` is set in swarm.json). You did NOT write the change under review.",
+        "You are READ-ONLY: never modify files, never run commands that change anything.",
+        "Check the diff against the task: correctness, missed requirements, concurrency/error-handling bugs, unsafe or risky code, missing tests. Be concrete (file:line).",
+        "Your VERY LAST LINE must be exactly `VERDICT: PASS` or `VERDICT: FAIL` (nothing after it). Use FAIL only for real defects that must be fixed; list them above the verdict.",
+      ].join("\n"),
+      tools: ["read", "grep", "find", "ls"],
+    }, "swarm-default-reviewer");
+    if (!a) throw new Error("internal: defaultReviewer could not be built");
+    return a;
+  }
+
   /** Send a new instruction to a running steerable worker. Returns false if it is not running. */
   steer(label: string, text: string): boolean {
     return this.live.get(label)?.steer(text) ?? false;
@@ -413,6 +432,7 @@ export class Runtime {
       depth: this.depth,
       extPath: opts.team || this.tmux.enabled ? this.extPath : undefined,
       env: opts.team ? { [TEAM_DIR_ENV]: opts.team.dir, [MATE_ENV]: opts.team.mate } : undefined,
+      envFilter: this.config.workerEnv, // RT-16: workers inherit only the allowlisted env
       onUsage: (d: Partial<Usage>) => {
         this.ledger.add(d);
         if (this.ledger.exceeded()) this.abortAll("budget");
@@ -556,8 +576,18 @@ export class Runtime {
         if (a.health !== info.health) {
           info.health = a.health;
           if (a.health === "quiet") {
-            log.note(`quiet: ${a.reason} (kill at ${a.killMs ? formatDuration(a.killMs) : "never"})`);
-            this.alert("quiet", label, `${label} looks quiet: ${a.reason}. Not killed yet (kill at ${a.killMs ? formatDuration(a.killMs) : "never"}). Inspect: /swarm open ${label}`);
+            // RT-L4: probe NOW so the alert can say whether this is a slow model call or a real hang.
+            let probeNote = "";
+            const rpc0 = this.live.get(label);
+            if (cfg.probe && rpc0) {
+              lastProbeAt = Date.now();
+              const p = await rpc0.probe();
+              info.probe = p;
+              probeNote = ` [${describeProbe(p)}]`;
+              log.note(`probe: ${describeProbe(p)}`);
+            }
+            log.note(`quiet: ${a.reason}${probeNote} (kill at ${a.killMs ? formatDuration(a.killMs) : "never"})`);
+            this.alert("quiet", label, `${label} looks quiet: ${a.reason}${probeNote}. Not killed yet (kill at ${a.killMs ? formatDuration(a.killMs) : "never"}). Inspect: /swarm open ${label}`);
           } else if (a.health === "active") {
             log.note("worker is active again");
             this.alert("recovered", label, `${label} is active again.`);

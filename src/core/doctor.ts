@@ -108,11 +108,17 @@ export function doctorReport(input: DoctorInput): string {
       : "none";
   out.push(`config         maxConcurrency=${c.maxConcurrency} · worktrees=${c.worktrees} · maxAttempts=${c.maxAttempts} · gates=${c.gates.length} · budget=${budgetTxt}`);
   out.push(`               models: lead=${c.models.lead ?? "(default)"} worker=${c.models.worker ?? "(default)"} cheap=${c.models.cheap ?? "(default)"}`);
-  out.push(`               reviewer=${c.reviewer ?? "(off)"} · workerTools=${c.workerTools ? c.workerTools.join(",") : "(agent-defined)"}`);
+  const reviewTxt = c.reviewer
+    ?? (c.reviewPolicy === "advisory"
+      ? "(off — reviewPolicy=advisory)"
+      : "(DEFAULT built-in read-only reviewer — set `reviewer` in swarm.json to use a project role)");
+  out.push(`               reviewer=${reviewTxt} · workerTools=${c.workerTools ? c.workerTools.join(",") : "(agent-defined)"}`);
   if (!rt.projectTrusted) out.push("               project .pi/swarm.json and .pi/agents ignored: project not trusted (run pi with --approve once)");
 
   out.push("");
   out.push(`git            ${gitAvailable(rt.cwd) ? "repository found — worktree isolation available" : "NOT a git repo — worktree:true and /swarm merge unavailable (delegate without worktree still works)"}`);
+  out.push("               note: worktrees isolate git state only, NOT the filesystem — team runs verify after each task that the user's branch/tree is untouched");
+  out.push(`env            workerEnv=${c.workerEnv ? `allow=[${c.workerEnv.allow?.join(",") ?? ""}] deny=[${c.workerEnv.deny?.join(",") ?? ""}]` : "default allowlist: safe vars + PI_* + *_API_KEY only (other secrets are NOT inherited by workers)"}`);
   if (c.budgetUsd === undefined && c.budget === undefined) out.push("               tip: set budget.usd / budget.tokens in swarm.json so runaway runs stop automatically");
   else if ((c.budget?.usd !== undefined || c.budgetUsd !== undefined) && c.budget?.tokens === undefined) {
     const u = rt.ledger.snapshot();

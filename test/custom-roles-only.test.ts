@@ -101,3 +101,33 @@ describe("swarm_agent", () => {
     expect(fs.existsSync(path.join(proj, ".pi", "agents", "impl.md"))).toBe(false);
   });
 });
+
+describe("swarm_agent path traversal/symlink guards (RT-14)", () => {
+  it("refuses to write through a symlinked .pi/agents dir or file, and remove refuses symlinks", async () => {
+    const rt = mk();
+    // victim outside the project, target dir replaced by a symlink
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-outside-"));
+    fs.writeFileSync(path.join(outside, "victim.txt"), "precious\n");
+    const agentsDir = path.join(proj, ".pi", "agents");
+    fs.mkdirSync(path.dirname(agentsDir), { recursive: true });
+    fs.symlinkSync(outside, agentsDir, "dir");
+    await expect(run(rt, { action: "define", name: "helper", description: "d", prompt: "p" })).rejects.toThrow(/symlink|outside the project/i);
+    expect(fs.readFileSync(path.join(outside, "victim.txt"), "utf-8")).toBe("precious\n");
+    expect(fs.existsSync(path.join(outside, "helper.md"))).toBe(false);
+
+    // real dir, but the target file is a symlink to a victim file
+    fs.rmSync(agentsDir);
+    fs.mkdirSync(agentsDir, { recursive: true });
+    fs.symlinkSync(path.join(outside, "victim.txt"), path.join(agentsDir, "helper.md"));
+    await expect(run(rt, { action: "define", name: "helper", description: "d", prompt: "p" })).rejects.toThrow(/symlink/i);
+    expect(fs.readFileSync(path.join(outside, "victim.txt"), "utf-8")).toBe("precious\n");
+    // remove refuses too (the symlink is not a loadable role, and the symlink guard is a second net)
+    await expect(run(rt, { action: "remove", name: "helper" })).rejects.toThrow(/No project role|symlink/i);
+    expect(fs.lstatSync(path.join(agentsDir, "helper.md")).isSymbolicLink()).toBe(true); // never deleted/replaced
+    expect(fs.readFileSync(path.join(outside, "victim.txt"), "utf-8")).toBe("precious\n");
+
+    // traversal names are rejected before touching the filesystem
+    await expect(run(rt, { action: "define", name: "../../evil", description: "d", prompt: "p" })).rejects.toThrow(/Invalid role name/);
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+});

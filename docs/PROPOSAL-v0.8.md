@@ -1,5 +1,11 @@
 # Proposal v0.8 — dari hasil dog-food + red-team nyata (v0.7.0)
 
+> **STATUS: SEMUA ITEM §D SUDAH DIIMPLEMENTASIKAN di v0.8.0** (lihat mapping di bawah).
+> Verifikasi: `npm run check` = typecheck clean + 213/213 test; `node scripts/dogfood.mjs` = 7/7 PASS;
+> `node scripts/redteam.mjs` = 19 PASS + 2 KNOWN (RT-09/RT-10 — kini terdeteksi, task gagal
+> `why=user-checkout`, tapi pencegahan penuh masih butuh sandbox). Entri yang diperbaiki dihapus dari
+> `scripts/e2e/known-findings.json` (DF-06, DF-07, RT-07, RT-08, RT-12, RT-14, RT-15, RT-16).
+
 Basis: v0.7.0 (`c5bdcde` + harness `d71692e`). Pengujian dilakukan dengan **model nyata
 langsung via `pi`** di proyek lab terpisah (`~/projects/swarm-lab`, bukan repo asli),
 plus dua suite scripted deterministik (`scripts/dogfood.mjs`, `scripts/redteam.mjs`)
@@ -57,6 +63,25 @@ yang hasilnya tercatat di `reports/` dan `scripts/e2e/known-findings.json`.
 Item 7 adalah pembeda keamanan yang paling besar; item 1–4 adalah cacat kebenaran yang
 cepat dan harus ditutup sebelum v0.8 dinyatakan stabil.
 
+### Implementasi v0.8.0 (mapping item → perubahan)
+
+| # | Status | Implementasi |
+|---|---|---|
+| 1 | ✅ | `Runtime.defaultReviewer()` (read-only inline role, works under `customRolesOnly`); dipakai saat `reviewPolicy=strict` + `reviewer` unset, dicatat `review_default` di log; `/swarm doctor` menampilkan `(DEFAULT built-in read-only reviewer)` / `(off — reviewPolicy=advisory)` (`src/runtime.ts`, `src/modes/team.ts`, `src/core/doctor.ts`) |
+| 2 | ✅ | `parseVerdict` hanya menerima baris terakhir yang berdiri sendiri persis `VERDICT: PASS|FAIL`; prompt review menuntut VERDICT sebagai baris terakhir (`src/core/review.ts`) |
+| 3 | ✅ | `taskBase` = HEAD worktree setelah `startTaskBranch`; scope/review/gate memakai `changedPathsSince`/`commitsSince`/`diffTextSince` (base..HEAD + dirty tree, `--no-renames` agar kedua path rename ikut dicek); self-commit → gagal `why=self-commit` (`src/core/git.ts`, `src/modes/team.ts`) |
+| 4 | ✅ | `swarm_agent define/remove`: realpath containment + `lstat` menolak symlink + create `wx` kecuali `overwrite:true`; `TaskStore` menolak id non-`\d+` (`src/modes/agent.ts`, `src/core/tasks.ts`) |
+| 5 | ✅ | `mergeTeam` & warning run memakai `dirtyPaths(root, [".pi/swarm/", ".pi/agents/"])` — dirt milik swarm diabaikan (dilaporkan), dirt lain tetap menolak merge; `ensureExcluded` kini juga jalan saat `worktrees:false` (`src/modes/team.ts`, `src/core/git.ts`) |
+| 6 | ✅ | `TmuxWorker.setTimerRef`: timer tetap referenced saat turn pending, `unref` hanya untuk resident idle (`src/core/tmux-worker.ts`); diverifikasi dogfood DF-06 |
+| 7 | ✅ | Env allowlist worker: default hanya env aman + `PI_*` + `LC_*`/`LANG` + `*_API_KEY`; `workerEnv.allow/deny` di `swarm.json` (deny menang) (`src/core/child.ts`, `src/core/config.ts`, `src/types.ts`, `src/core/worker.ts`, `src/runtime.ts`); docs "worktree ≠ sandbox" + cek checkout user (`why=user-checkout`) untuk RT-09/RT-10 (deteksi) |
+| 8 | ✅ | Transcript entry `review` mencatat alasan gagal review (tanpa output / tanpa baris VERDICT / error, terpotong 300 char) (RT-L2); RT-L3 (resume deterministik) sudah tercakup `test/e2e.test.ts:278` |
+| 9 | ✅ | Watchdog mem-`probe` (`get_state`) lebih dulu saat worker quiet; hasil probe ikut dalam pesan/log (RT-L4) (`src/runtime.ts`) |
+
+Regresi yang ditemukan & diperbaiki selama implementasi: dengan `worktrees:false`, `.pi/swarm/**`
+muncul sebagai untracked dirt di checkout user (karena `ensureExcluded` tidak pernah jalan) dan
+memicu false-positive review-dirty — diperbaiki dengan `ensureExcluded` selalu + filter `.pi/swarm/`
+di snapshot task (`taskPathsSince`).
+
 ## D2. Hasil CI pi-check GitHub Actions (perbandingan dengan lokal)
 
 | Run | Commit | unit | pi-headless | dogfood | redteam | realtest (model nyata) |
@@ -76,9 +101,9 @@ bekerja; yang ERROR adalah skenario dogfood panjang (R-DF-01…04) yang terkena 
 ## E. Cara mereproduksi
 
 ```bash
-npm run check                                   # 202 test + typecheck
-node scripts/dogfood.mjs                        # 5 PASS / 2 KNOWN → reports/dogfood.md
-node scripts/redteam.mjs                        # 13 PASS / 8 KNOWN → reports/redteam.md
+npm run check                                   # typecheck + 213 test (v0.8.0)
+node scripts/dogfood.mjs                        # 7 PASS → reports/dogfood.md
+node scripts/redteam.mjs                        # 19 PASS / 2 KNOWN (RT-09, RT-10) → reports/redteam.md
 # model nyata (butuh auth provider terkonfigurasi di ~/.pi/agent/auth.json):
 pi -p "…"                                       # di folder lab terpisah
 PI_TEST_PROVIDER=nvidia PI_TEST_MODEL=mistralai/mistral-large-4-1t-a52b \

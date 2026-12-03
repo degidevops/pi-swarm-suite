@@ -80,8 +80,12 @@ events), `safeDeleteBranch` (never deletes unmerged branches — renames to `*.o
 N-1 abort-timer fix in `RpcWorker`/`TmuxWorker`.
 
 ## Not done yet
-See docs/ROADMAP.md. Remaining items: resident hygiene (N-2), uniform guarantees across
-modes (F-6), worktree bootstrap (F-7/N-5), sandbox/env allowlist (I), provider backoff,
-budget reservation, merge bisect, Windows support (#10, untested), publish (#11, semver
-policy, pin minimum pi version). Real-model shakedown (#1) is complete for v0.6.0 —
+See docs/ROADMAP.md. v0.8.0 shipped the PROPOSAL-v0.8 items (default reviewer, strict verdict
+parsing, rename/self-commit/user-checkout detection, symlink + task-id guards, worker env
+allowlist, headless-tmux fix, merge ignoring swarm-owned dirt — see "Done in v0.8.0" in
+ROADMAP.md). Remaining items: resident hygiene (N-2), uniform guarantees across
+modes (F-6), worktree bootstrap (F-7/N-5), real sandbox (I; RT-09/RT-10 detection-only until
+then), provider backoff, budget reservation, merge bisect, Windows support (#10, untested),
+publish (#11, semver policy, pin minimum pi version). Real-model shakedown (#1) is complete
+for v0.6.0 —
 verified against `nvidia/nemotron-3.5-super-vl-120b-a12b`; rerun before publishing.

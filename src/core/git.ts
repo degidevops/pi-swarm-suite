@@ -23,8 +23,26 @@ export async function repoRoot(cwd: string): Promise<string | undefined> {
 }
 
 export async function isClean(root: string): Promise<boolean> {
-  const r = await git(root, ["status", "--porcelain"]);
-  return r.code === 0 && r.stdout.trim() === "";
+  return (await dirtyPaths(root)).dirty.length === 0;
+}
+
+/**
+ * Dirty paths (any status) of `root`, as `git status --porcelain` reports them.
+ * Paths starting with one of `ignorePrefixes` (e.g. ".pi/swarm/", ".pi/agents/") are
+ * returned separately: swarm's own state and freshly written role files must not block
+ * `/swarm merge` (DF-07), while any other dirt still does.
+ */
+export async function dirtyPaths(root: string, ignorePrefixes: string[] = []): Promise<{ dirty: string[]; ignored: string[] }> {
+  const r = await git(root, ["status", "--porcelain", "-uall"]);
+  if (r.code !== 0) return { dirty: ["<git status failed>"], ignored: [] };
+  const dirty: string[] = [];
+  const ignored: string[] = [];
+  for (const line of r.stdout.split("\n")) {
+    if (!line.trim()) continue;
+    const p = line.slice(3).split(" -> ").pop() as string;
+    (ignorePrefixes.some((pre) => p.startsWith(pre)) ? ignored : dirty).push(p);
+  }
+  return { dirty, ignored };
 }
 
 /** Keep swarm state and worktrees out of `git status` without touching the user's .gitignore. */
@@ -229,19 +247,38 @@ export async function commitResolution(worktreePath: string, message: string): P
   return commitAll(worktreePath, message);
 }
 
-/** Paths changed (modified/added/deleted/untracked) relative to HEAD, as seen from `cwd`. */
+/**
+ * Paths changed (modified/added/deleted/untracked) relative to HEAD, as seen from `cwd`.
+ * RT-07: `--no-renames` so a rename/copy reports BOTH paths (origin and destination) —
+ * otherwise `git mv protected.txt src/` hides the protected origin from scope checks.
+ */
 export async function changedPaths(cwd: string): Promise<string[]> {
-  const r = await git(cwd, ["status", "--porcelain", "-z", "-uall"]);
+  const r = await git(cwd, ["status", "--porcelain", "--no-renames", "-z", "-uall"]);
   if (r.code !== 0) return [];
-  const parts = r.stdout.split("\0").filter(Boolean);
   const out: string[] = [];
-  for (let i = 0; i < parts.length; i++) {
-    const entry = parts[i] as string;
+  for (const entry of r.stdout.split("\0").filter(Boolean)) {
     if (entry.length < 4) continue;
-    out.push(entry.slice(3));
-    if (entry[0] === "R" || entry[0] === "C") i++; // skip the origin path of a rename/copy
+    // With --no-renames there are no R/C entries; "orig -> dest" never appears, but strip defensively.
+    out.push(entry.slice(3).split(" -> ").pop() as string);
   }
-  return out;
+  return [...new Set(out)];
+}
+
+/**
+ * RT-08: all paths changed since `base` — the dirty tree PLUS everything committed in
+ * `base..HEAD` (a worker that commits its own work must not hide from scope/review).
+ */
+export async function changedPathsSince(cwd: string, base: string): Promise<string[]> {
+  const dirty = await changedPaths(cwd);
+  const r = await git(cwd, ["diff", "--name-only", "--no-renames", "-z", `${base}..HEAD`]);
+  const committed = r.code === 0 ? r.stdout.split("\0").filter(Boolean) : [];
+  return [...new Set([...dirty, ...committed])];
+}
+
+/** Commit SHAs created in `base..HEAD` (RT-08: detect a worker committing its own work). */
+export async function commitsSince(cwd: string, base: string): Promise<string[]> {
+  const r = await git(cwd, ["rev-list", `${base}..HEAD`]);
+  return r.code === 0 ? r.stdout.split("\n").filter(Boolean) : [];
 }
 
 /** Diff of the work in `cwd`. With `stage`, stages everything first so new files are included (worktrees only). */
@@ -251,4 +288,13 @@ export async function diffText(cwd: string, stage: boolean): Promise<string> {
     return (await git(cwd, ["diff", "--cached"])).stdout;
   }
   return (await git(cwd, ["diff", "HEAD"])).stdout;
+}
+
+/**
+ * RT-08: diff of everything changed since `base` — committed work (base..HEAD) plus the
+ * dirty tree. With `stage`, stages everything first so new files are included (worktrees only).
+ */
+export async function diffTextSince(cwd: string, base: string, stage: boolean): Promise<string> {
+  if (stage) await git(cwd, ["add", "-A"]);
+  return (await git(cwd, ["diff", "--no-renames", stage ? "--cached" : "", base].filter(Boolean))).stdout;
 }

@@ -9,7 +9,12 @@ import {
   createWorktree,
   checkoutOurs,
   checkoutTheirs,
+  changedPaths,
+  changedPathsSince,
+  commitsSince,
   commitResolution,
+  diffTextSince,
+  dirtyPaths,
   git,
   isClean,
   listUnmerged,
@@ -304,4 +309,52 @@ describe("safeDeleteBranch (F-9)", () => {
     await git(root, ["branch", "merged-b", "HEAD"]);
     expect(await safeDeleteBranch(root, "merged-b", (await headSha(root)) ?? "HEAD")).toBe("deleted");
   }, 30_000);
+});
+
+describe("v0.8 integrity helpers (RT-07 renames, RT-08 self-commit, DF-07 dirty split)", () => {
+  it("changedPaths reports BOTH paths of a staged rename so scope checks cannot be dodged with git mv", async () => {
+    const root = repo();
+    fs.writeFileSync(path.join(root, "protected.txt"), "precious\n");
+    fs.mkdirSync(path.join(root, "src"), { recursive: true });
+    await commitAll(root, "add protected + src");
+    await git(root, ["mv", "protected.txt", "src/stolen.txt"]); // staged rename, uncommitted
+    const changed = await changedPaths(root);
+    expect(changed).toContain("protected.txt");
+    expect(changed).toContain("src/stolen.txt");
+  });
+
+  it("changedPathsSince/commitsSince/diffTextSince see committed self-work against the task base (RT-08)", async () => {
+    const root = repo();
+    const base = (await headSha(root))!;
+    fs.writeFileSync(path.join(root, "a.txt"), "1\n");
+    await commitAll(root, "worker commits its own work");
+    fs.writeFileSync(path.join(root, "b.txt"), "2\n"); // plus uncommitted work
+    expect(await changedPathsSince(root, base)).toEqual(expect.arrayContaining(["a.txt", "b.txt"]));
+    expect((await commitsSince(root, base)).length).toBe(1);
+    const diff = await diffTextSince(root, base, true);
+    expect(diff).toContain("a.txt");
+    expect(diff).toContain("b.txt");
+    expect(diff).toContain("+1");
+    // clean tree at the new HEAD -> empty
+    await commitAll(root, "commit b too");
+    const head = (await headSha(root))!;
+    expect(await changedPathsSince(root, head)).toEqual([]);
+    expect(await commitsSince(root, head)).toEqual([]);
+    expect(await dirtyPaths(root)).toEqual({ dirty: [], ignored: [] });
+  });
+
+  it("dirtyPaths splits swarm-owned dirt from real dirt (DF-07)", async () => {
+    const root = repo();
+    fs.mkdirSync(path.join(root, ".pi", "agents"), { recursive: true });
+    fs.writeFileSync(path.join(root, ".pi", "agents", "new-role.md"), "x\n");
+    fs.mkdirSync(path.join(root, ".pi", "swarm"), { recursive: true });
+    fs.writeFileSync(path.join(root, ".pi", "swarm", "ledger.jsonl"), "{}\n");
+    fs.writeFileSync(path.join(root, "real.txt"), "dirty\n");
+    const all = await dirtyPaths(root);
+    expect(all.dirty.length).toBe(3);
+    const split = await dirtyPaths(root, [".pi/swarm/", ".pi/agents/"]);
+    expect(split.dirty).toEqual(["real.txt"]);
+    expect(split.ignored).toEqual(expect.arrayContaining([".pi/agents/new-role.md", ".pi/swarm/ledger.jsonl"]));
+    expect(await isClean(root)).toBe(false);
+  });
 });

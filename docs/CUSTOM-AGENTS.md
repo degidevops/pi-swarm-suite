@@ -84,9 +84,14 @@ the very next call. No `/reload` needed.
 ### Same name as a built-in
 
 With `customRolesOnly: false`, a file named like a built-in (`researcher.md`) replaces it entirely, including its
-system prompt. The team reviewer gate parses a `VERDICT: PASS|FAIL` last line, so any role you configure as
-`reviewer` in `swarm.json` must produce it. With `customRolesOnly: true`, `reviewer` in `swarm.json` must be a
-project role you defined.
+system prompt. The team reviewer gate parses only a standalone **final line** that is exactly `VERDICT: PASS` or
+`VERDICT: FAIL` (anything after it, or the words inside prose, does not count — the review fails closed), so any
+role you configure as `reviewer` in `swarm.json` must produce it as the very last line. With `customRolesOnly: true`,
+`reviewer` in `swarm.json` must be a project role you defined; if `reviewer` is unset while `reviewPolicy` is
+`"strict"` (the default), a built-in read-only default reviewer is used and the run log notes `review_default`.
+
+`swarm_agent define`/`remove` never write through a symlink: the target is `lstat`-checked, the agents dir must
+resolve (realpath) inside the project, and new files are created with `wx` unless `overwrite: true` is set.
 
 ## "Read-only" is only as strict as the tool list
 

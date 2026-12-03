@@ -27,7 +27,7 @@ swarm_agent({ action: "define", name: "auth-reviewer", description: "Reviews aut
 - Tool menu: read-only = `read, grep, find, ls`; `bash` runs checks but can also write files, so omit it for a hard read-only role; add `edit, write` for roles that change code (and isolate them: `worktree: true` or `swarm_team`).
 - `swarm_agent action="list"` shows this project's roles (reuse before duplicating); `action="examples"` shows the example roles; `from: "reviewer"` copies one as a starting point; `overwrite: true` replaces a role; `action="remove"` deletes one.
 - One-off `swarm_delegate` task: skip the file and pass `role: "<system prompt>"` and `tools: [...]` on the task.
-- A `reviewer` configured in `swarm.json` must be a project role that ends with `VERDICT: PASS|FAIL`.
+- A `reviewer` configured in `swarm.json` must be a project role whose reply's very last line is exactly `VERDICT: PASS` or `VERDICT: FAIL` (only a standalone final line counts; if no `reviewer` is set, a built-in read-only default reviewer is used).
 
 If other delegation tools are also installed (e.g. billion-context's `acp_delegate`), prefer the swarm tools: one `swarm_delegate` task covers single-sub-agent use, and only the swarm tools add parallel batches, worktree isolation, scopes, gates, budget and resume. The `<swarm_orchestration>` system-prompt section tells the model this every session; run `/swarm doctor` to check for conflicts.
 

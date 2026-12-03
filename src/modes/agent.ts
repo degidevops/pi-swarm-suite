@@ -73,13 +73,29 @@ export function agentTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeo
 
           const dir = projectAgentsDirForWrite(rt.cwd);
           const file = path.join(dir, `${name}.md`);
+          // RT-14: never write through a symlink or outside the project's real agents dir
+          // (a committed symlink in .pi/agents must not overwrite a file elsewhere).
+          fs.mkdirSync(dir, { recursive: true });
+          const realDir = fs.realpathSync(dir);
+          const realRoot = fs.realpathSync(rt.cwd);
+          if (realDir !== realRoot && !realDir.startsWith(realRoot + path.sep)) {
+            throw new Error(`Refusing to write outside the project: ${realDir} is not under ${realRoot}.`);
+          }
+          const st = fs.lstatSync(file, { throwIfNoEntry: false });
+          if (st?.isSymbolicLink()) throw new Error(`Refusing to write through symlink ${file} (a symlink inside .pi/agents is not followed).`);
           const existing = rt.agents.get(name);
           if (existing?.source === "project" && !p.overwrite) {
             throw new Error(`Project role "${name}" already exists (${existing.filePath}). Pass overwrite:true to replace it, or pick another name.`);
           }
-          fs.mkdirSync(dir, { recursive: true });
           const body = serializeAgent({ name, description, tools, tier: p.tier ?? base?.tier, model: p.model ?? base?.model, systemPrompt: prompt });
-          fs.writeFileSync(file, body, "utf-8");
+          try {
+            fs.writeFileSync(file, body, { encoding: "utf-8", flag: p.overwrite ? "w" : "wx" });
+          } catch (e) {
+            if ((e as NodeJS.ErrnoException).code === "EEXIST") {
+              throw new Error(`${file} exists but did not load as a project role. Pass overwrite:true to replace it, or remove the file.`);
+            }
+            throw e;
+          }
           rt.refreshAgents();
           const loaded = rt.agents.get(name);
           if (loaded?.source !== "project") throw new Error(`Wrote ${file} but it did not load as a project agent (is the project trusted / is the file valid?).`);
@@ -95,6 +111,11 @@ export function agentTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeo
           const name = assertSafeName(p.name ?? "", "role name");
           const a = rt.agents.get(name);
           if (!a || a.source !== "project") throw new Error(`No project role "${name}". Only project roles can be removed. Project roles: ${rt.projectAgentNames().join(", ") || "(none)"}.`);
+          // RT-14: containment check — only delete inside the project's real agents dir (never through a symlinked dir).
+          const realFile = fs.realpathSync(a.filePath);
+          const realRoot = fs.realpathSync(rt.cwd);
+          if (!realFile.startsWith(realRoot + path.sep)) throw new Error(`Refusing to remove outside the project: ${realFile}.`);
+          if (fs.lstatSync(a.filePath).isSymbolicLink()) throw new Error(`Refusing to remove symlink ${a.filePath}.`);
           fs.rmSync(a.filePath, { force: true });
           rt.refreshAgents();
           return text(`Removed role "${name}" (${a.filePath}).`);

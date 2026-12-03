@@ -185,6 +185,19 @@ export function parseConfig(raw: unknown): { config: Partial<SwarmConfig>; warni
     if (typeof r.reviewer === "string" && r.reviewer.trim()) config.reviewer = r.reviewer.trim();
     else warnings.push("reviewer must be an agent name string");
   }
+  if (r.workerEnv !== undefined) {
+    if (typeof r.workerEnv === "object" && r.workerEnv !== null && !Array.isArray(r.workerEnv)) {
+      const w = r.workerEnv as Record<string, unknown>;
+      const out: { allow?: string[]; deny?: string[] } = {};
+      for (const key of ["allow", "deny"] as const) {
+        const v = w[key];
+        if (v === undefined) continue;
+        if (Array.isArray(v) && v.every((x) => typeof x === "string" && x.trim())) out[key] = v as string[];
+        else warnings.push(`workerEnv.${key} must be an array of non-empty strings (trailing * = prefix glob, e.g. "AWS_*")`);
+      }
+      if (out.allow || out.deny) config.workerEnv = out;
+    } else warnings.push("workerEnv must be an object { allow?, deny? }");
+  }
   return { config, warnings };
 }
 

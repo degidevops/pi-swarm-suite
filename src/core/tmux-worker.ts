@@ -105,7 +105,10 @@ export class TmuxWorker implements ResidentWorker {
     }
     this.window = name;
     this.timer = setInterval(() => this.tick(), POLL_MS);
-    this.timer.unref?.();
+    // DF-06: keep the event loop alive while this worker has a pending turn — a headless lead
+    // (pi -p / --mode json) with tmux on must NOT exit 0 while the tmux worker still runs.
+    // Only an IDLE persistent resident unrefs its timer.
+    this.setTimerRef(!opts.persistent);
     if (opts.signal && !opts.persistent) opts.signal.addEventListener("abort", () => this.abort(), { once: true });
     return true;
   }
@@ -175,6 +178,7 @@ export class TmuxWorker implements ResidentWorker {
     const done = new Promise<WorkerResult>((resolve) => {
       this.turnResolve = resolve;
     });
+    this.setTimerRef(true); // DF-06: a pending turn keeps the lead's event loop alive
     if (hooks.signal?.aborted) this.abort();
     else hooks.signal?.addEventListener("abort", () => this.abort(), { once: true });
     while (!this.ready && !this.settled) await sleep(100);
@@ -203,7 +207,15 @@ export class TmuxWorker implements ResidentWorker {
     const resolve = this.turnResolve;
     if (!resolve) return;
     this.turnResolve = undefined;
+    this.setTimerRef(false); // DF-06: idle resident — the poll timer may unref again
     resolve(this.turnResult(kind, error));
+  }
+
+  /** DF-06: ref() keeps a headless lead's event loop alive until the turn settles; unref() only when idle. */
+  private setTimerRef(ref: boolean): void {
+    if (!this.timer) return;
+    if (ref) this.timer.ref?.();
+    else if (this.opts.persistent) this.timer.unref?.();
   }
 
   close(): Promise<void> {

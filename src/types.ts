@@ -103,6 +103,13 @@ export interface SwarmConfig {
   customRolesOnly: boolean;
   /** Agent name that independently reviews each team task's diff before it counts as done. */
   reviewer?: string;
+  /**
+   * RT-16: environment variables passed to worker processes. By default children get only a
+   * safe subset of the lead's env (PATH/HOME/TERM/XDG_…/LANG/LC_…/PI_…/proxy+cert vars and
+   * provider keys ending in "_API_KEY") — unrelated secrets are NOT inherited.
+   * `allow` adds exact names or prefix globs (e.g. "AWS_*"), `deny` removes from the defaults.
+   */
+  workerEnv?: { allow?: string[]; deny?: string[] };
   /** Worker activity monitor / stall watchdog. Missing keys fall back to DEFAULT_MONITOR. */
   monitor?: Partial<MonitorConfig>;
   /** Open one tmux window per worker (live log) plus a monitor window. Off by default. */
