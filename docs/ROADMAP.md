@@ -70,6 +70,7 @@ scripted (DF-06/07, RT-07…16); **semua item rencana v0.8 sudah diimplementasik
 7. ⬜ **Merge bisect** — when an integration gate fails after N branches, bisect the queue.
 8. ⬜ **Wake for taskless teammates** — wake currently requires an existing resident.
 9. ⬜ **Evidence ledger** (differentiator) — machine-checkable proof per task (gate commands, exit codes, diff hash, reviewer verdict + model) rendered in `/swarm tasks`.
+10. ⬜ **Fail-fast tool-error loop guard** — when a worker repeats the same invalid tool call (e.g. `swarm_agent` with empty `name`) more than N times in a row, abort its turn/run with an actionable message instead of letting it burn the whole wall-clock budget. Evidence (CI run 47979328632, real-model campaign, nvidia/thinkingmachines/inkling-2-small): 10 of 11 scenarios hit the 900 s timeout; in R-DF-01 the lead issued 80 `swarm_agent` calls, all rejected by the tool for missing `name`/`prompt`, ~9 s per API round-trip, zero recovery. Applies to pi core (abort on repeated identical tool errors) or a swarm-side anti-loop guard around `Runtime.run` / `RpcWorker`; also reconsider default `PI_TEST_TIMEOUT_SECS` for weak models.
 
 ## Deliberately not built
 - Arbitrary-code workflow scripts (like `.dwf.ts`): workflows are declarative JSON so a model-written plan cannot execute code. Revisit only with sandboxing.

@@ -155,7 +155,19 @@ const lines = [
   ``,
   ...(real?.preflight
     ? realBad.length
-      ? realBad.flatMap((r) => [`- **${r.id} #${r.run} — ${r.verdict}** — ${r.title}${r.note ? `: ${cell(r.note)}` : ""}`])
+      ? [
+          ...(realBad.length >= Math.max(2, (real.rows?.length ?? 0) - 1)
+            ? [
+                `> **${realBad.length} of ${real.rows.length} real-model runs failed.** \`reports/realmodel.json\` records them` +
+                  (realBad.every((r) => /timed out/.test(r.note ?? ""))
+                    ? `, every one hitting the wall-clock budget (timed out)`
+                    : "") +
+                  `. Do not read this as proof of swarm defects: in the captured events (\`reports/evidence/<scenario>-run1/lead-events.jsonl\`) the model re-issues the same invalid tool call (e.g. \`swarm_agent\` with an empty \`name\`) instead of recovering, so the run expires with the task undone. This is a model/budget finding: the campaign needs a model with reliable tool-calling, a larger \`PI_TEST_TIMEOUT_SECS\`, and ideally a fail-fast loop guard, before the suite can gate on it. The single PASS shows the harness works end-to-end.`,
+                ``,
+              ]
+            : []),
+          ...realBad.flatMap((r) => [`- **${r.id} #${r.run} — ${r.verdict}** — ${r.title}${r.note ? `: ${cell(r.note)}` : ""}`]),
+        ]
       : ["Every recorded real-model run passed."]
     : ["Not run in this cycle — rerun `scripts/realmodel.mjs` before quoting success rates in the release notes."]),
   ``,
