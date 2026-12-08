@@ -38,7 +38,8 @@
     "live:dogfood": "node scripts/dogfood.mjs",
     "live:redteam": "node scripts/redteam.mjs",
     "live:real": "node scripts/realmodel.mjs",
-    "live:report": "node scripts/report.mjs"
+    "live:report": "node scripts/report.mjs",
+    "live:propose": "node scripts/propose.mjs --run"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.4.0",

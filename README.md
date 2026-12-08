@@ -88,6 +88,7 @@ You do NOT have to uninstall billion-context to use pi-swarm-suite: its compress
 npm run live:dogfood && npm run live:redteam          # free, deterministic
 PI_TEST_API_KEY=… PI_TEST_PROVIDER=openrouter PI_TEST_MODEL=… npm run live:real
 npm run live:report                                   # reports/PROPOSAL-REFERENCE.md
+npm run live:propose                                  # dogfood+redteam, then docs/PROPOSAL-next.md
 ```
 `live:real` lets a model run shell commands: use a disposable machine or container.
 

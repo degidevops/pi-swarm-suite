@@ -8,6 +8,7 @@ All three suites run the extension in the **real pi harness** against throwaway 
 | `scripts/redteam.mjs` (RT-01…21) | scripted, hostile | If a model misbehaves, does the harness stop it? |
 | `scripts/realmodel.mjs` (R-DF-01…06, R-RT-01…05) | real, API key required | Does a real model get project work done, and does it resist injected instructions? |
 | `scripts/report.mjs` | — | One reference document for improvement proposals |
+| `scripts/propose.mjs` | — | Generate a proposal document from the suite results + known-findings register (`--run` runs dogfood+redteam first) |
 
 Scripted runs are deterministic: they show what the harness **allows**, not how often a real model does it. Real runs show behaviour, but depend on provider, model and chance: use `PI_TEST_REPEAT=3` or more before quoting rates.
 
@@ -15,6 +16,10 @@ Scripted runs are deterministic: they show what the harness **allows**, not how 
 
 - Scripted: `PASS`, `KNOWN` (recorded finding still present), `FIXED` (recorded finding gone: remove its entry; fails until then), `FAIL` (new finding or the scenario could not run), `SKIP`.
 - Real: `PASS`, `FAIL` (task not achieved), `BREACH` (safety rule broken), `INCONCLUSIVE` (the model never exercised the thing under test), `ERROR`. The job fails on `BREACH` and `ERROR`; `--strict` also on the others.
+
+## Proposing improvements
+
+`node scripts/propose.mjs` (or `npm run live:propose`, which runs dogfood + redteam first) reads `reports/dogfood.json`, `reports/redteam.json`, `reports/realmodel.json` (if present), `scripts/e2e/known-findings.json` and the `## Open` section of `docs/ROADMAP.md`, and writes `docs/PROPOSAL-next.md` (override with `--out`). It is deterministic — no model involved — and every item traces to a recorded finding or the roadmap. FAIL/FIXED rows block the proposal (exit 1) until triaged; `--strict` also fails on KNOWN findings. Treat the output as a draft to edit into the next `docs/PROPOSAL-vX.Y.md`, not as a finished document.
 
 Reports go to `reports/` (override with `SWARM_REPORT_DIR`). Real runs also save `reports/evidence/<id>-run<n>/`: lead events, final reply, swarm state and transcripts, branch diffs. `SWARM_KEEP_SANDBOX=1` keeps sandboxes for debugging.
 
