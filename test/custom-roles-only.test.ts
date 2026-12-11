@@ -77,6 +77,18 @@ describe("swarm_agent", () => {
     await expect(run(rt, { action: "define", name: "../evil", description: "d", prompt: "p" })).rejects.toThrow(/Invalid/);
   });
 
+  it("recovers a missing/aliased name instead of failing with an empty role name", async () => {
+    const rt = mk();
+    await run(rt, { action: "define", role: "alias-role", description: "d", prompt: "p" });
+    expect(rt.resolveAgent("alias-role")!.source).toBe("project");
+    const res = out(await run(rt, { action: "define", description: "Audits SQL migrations", prompt: "p" }));
+    expect(res).toContain("audits-sql-migrations");
+    expect(res).toMatch(/derived/);
+    expect(rt.resolveAgent("audits-sql-migrations")!.source).toBe("project");
+    await expect(run(rt, { action: "define" })).rejects.toThrow(/needs a non-empty string "name".*received: action/);
+    await expect(run(rt, { action: "remove" })).rejects.toThrow(/needs a non-empty string "name"/);
+  });
+
   it("from copies an example as a starting point; the tool list can be overridden", async () => {
     const rt = mk();
     await run(rt, { action: "define", name: "auth-reviewer", from: "reviewer", tools: ["read", "grep", "find", "ls"] });

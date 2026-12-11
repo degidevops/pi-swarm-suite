@@ -28,6 +28,17 @@ export function assertSafeName(name: string, what = "name"): string {
   return name;
 }
 
+/** Turn free text into a safe name ("Audits SQL migrations" -> "audits-sql-migrations"), or "" if nothing usable. */
+export function slugifyName(text: string, max = 48): string {
+  const slug = text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, max)
+    .replace(/-+$/g, "");
+  return isSafeName(slug) ? slug : "";
+}
+
 export function truncate(s: string, max: number): string {
   return s.length <= max ? s : `${s.slice(0, max)}\n…[truncated ${s.length - max} chars]`;
 }

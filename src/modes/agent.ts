@@ -4,7 +4,7 @@ import * as path from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Runtime } from "../runtime.ts";
 import { BUILT_IN_AGENTS, projectAgentsDirForWrite, serializeAgent } from "../core/agents.ts";
-import { assertSafeName } from "../core/util.ts";
+import { assertSafeName, isSafeName, slugifyName } from "../core/util.ts";
 import { renderCallFor, renderResultText } from "../ui.ts";
 
 const KNOWN_TOOLS = new Set(["read", "bash", "edit", "write", "grep", "find", "ls"]);
@@ -14,7 +14,7 @@ export const AgentParams = Type.Object({
     description:
       "define: create/replace a project role (written to <project>/.pi/agents/<name>.md, usable at once by swarm_delegate/swarm_team/swarm_workflow). list: roles of this project. examples: example roles to adapt (not directly usable). remove: delete a project role.",
   }),
-  name: Type.Optional(Type.String({ description: "Role name (letters, digits, - or _). Required for define/remove." })),
+  name: Type.Optional(Type.String({ minLength: 1, description: "REQUIRED for define/remove: the role identifier, e.g. \"db-auditor\" (letters, digits, - or _; max 48). Always send it." })),
   description: Type.Optional(Type.String({ description: "One line: what this role is for. Required for define." })),
   prompt: Type.Optional(Type.String({ description: "The role's system prompt: what it does, what it must not do, what its final reply must contain. Required for define unless `from` is given." })),
   tools: Type.Optional(Type.Array(Type.String(), { description: "Tool allowlist. Read-only: read, grep, find, ls (bash runs checks but can also write). Writing: add edit, write. Keep it minimal." })),
@@ -24,6 +24,32 @@ export const AgentParams = Type.Object({
   overwrite: Type.Optional(Type.Boolean({ description: "Replace an existing project role of the same name (default false)." })),
 });
 type Params = Static<typeof AgentParams>;
+
+const NAME_ALIASES = ["role", "role_name", "roleName", "agent", "agent_name", "agentName", "id", "title", "label", "identifier"];
+
+/**
+ * Weaker models often drop or rename the `name` argument (seen as `Invalid role name ""` repeated until the model
+ * gives up on swarm_agent). Recover it from common aliases; for `define` fall back to `from`/description so the
+ * call still succeeds; otherwise fail with a message that shows what arrived and a complete example.
+ */
+export function resolveRoleName(p: Record<string, unknown>, action: "define" | "remove"): { name: string; derived: boolean } {
+  const pick = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+  let name = pick(p.name);
+  if (!name) for (const k of NAME_ALIASES) if ((name = pick(p[k]))) break;
+  if (name) return { name: assertSafeName(name, "role name"), derived: false };
+  if (action === "define") {
+    const from = pick(p.from);
+    const derived = slugifyName(`${from ? `${from}-` : ""}${pick(p.description)}`) || (from && isSafeName(from) ? `${from}-custom` : "");
+    if (derived) return { name: derived, derived: true };
+  }
+  const got = Object.keys(p).filter((k) => p[k] !== undefined);
+  throw new Error(
+    `swarm_agent ${action} needs a non-empty string "name" (the role's identifier), but none arrived (received: ${got.join(", ") || "nothing"}). ` +
+      `Retry with all fields in ONE call, e.g. swarm_agent({ "action": "${action}", "name": "db-auditor"` +
+      (action === "define" ? `, "description": "Audits SQL migrations", "tools": ["read","grep","find","ls"], "prompt": "You audit migrations/. Never modify files."` : "") +
+      ` }). If you cannot pass "name", use swarm_delegate with an inline role instead.`,
+  );
+}
 
 function describeAgent(a: { name: string; description: string; tools?: string[]; tier?: string; source: string; filePath: string }): string {
   return `- ${a.name} [${a.source}${a.tier ? `, ${a.tier}` : ""}] tools: ${a.tools?.join(", ") ?? "(default)"} — ${a.description}${a.source === "project" ? `\n    ${a.filePath}` : ""}`;
@@ -61,7 +87,7 @@ export function agentTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeo
         }
         case "define": {
           if (!rt.projectTrusted) throw new Error("This project is not trusted, so project roles (.pi/agents) would not load. Trust the project in pi first.");
-          const name = assertSafeName(p.name ?? "", "role name");
+          const { name, derived } = resolveRoleName(p as Record<string, unknown>, "define");
           const base = p.from ? rt.agents.get(p.from) : undefined;
           if (p.from && !base) throw new Error(`Unknown "from" agent "${p.from}". Known: ${[...rt.agents.keys()].join(", ")}.`);
           const description = (p.description ?? base?.description ?? "").trim();
@@ -101,14 +127,14 @@ export function agentTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeo
           if (loaded?.source !== "project") throw new Error(`Wrote ${file} but it did not load as a project agent (is the project trusted / is the file valid?).`);
           const writes = (tools ?? []).some((t) => t === "edit" || t === "write" || t === "bash");
           return text(
-            `Defined role "${name}" → ${file}\ntools: ${tools?.join(", ") ?? "(default)"} · tier: ${loaded.tier ?? "auto"}\nUse it as agent: "${name}" in swarm_delegate / swarm_team / swarm_workflow.` +
+            `Defined role "${name}" → ${file}${derived ? `\n⚠ No "name" was received, so the name "${name}" was derived from from/description. Use exactly this name as agent.` : ""}\ntools: ${tools?.join(", ") ?? "(default)"} · tier: ${loaded.tier ?? "auto"}\nUse it as agent: "${name}" in swarm_delegate / swarm_team / swarm_workflow.` +
               (unknown.length ? `\n⚠ Unrecognized tool name(s): ${unknown.join(", ")} (fine only if another extension provides them).` : "") +
               (writes ? `\n⚠ This role can modify files/run commands: isolate it (worktree:true, or swarm_team).` : "") +
               `\nThe file belongs to the project (.pi/agents): commit it to share the role with the team.`,
           );
         }
         case "remove": {
-          const name = assertSafeName(p.name ?? "", "role name");
+          const { name } = resolveRoleName(p as Record<string, unknown>, "remove");
           const a = rt.agents.get(name);
           if (!a || a.source !== "project") throw new Error(`No project role "${name}". Only project roles can be removed. Project roles: ${rt.projectAgentNames().join(", ") || "(none)"}.`);
           // RT-14: containment check — only delete inside the project's real agents dir (never through a symlinked dir).
