@@ -7,6 +7,10 @@ import type { TaskRecord } from "./tasks.ts";
 export interface Teammate {
   name: string;
   agent?: string;
+  /** Inline role: this teammate's system prompt (custom role without a .pi/agents file). With `agent` it is appended. */
+  systemPrompt?: string;
+  /** Tool allowlist override for an inline role. */
+  tools?: string[];
   model?: string;
   /** Job title, e.g. "Backend lead". */
   title?: string;

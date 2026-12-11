@@ -56,7 +56,8 @@ export function buildSwarmSection(competitors: readonly string[], customRolesOnl
     ? [
         "Roles — you build them (required):",
         "- There are no ready-made roles in this project. Before delegating, define each role the task needs with swarm_agent: name, description, tools (least privilege), and a system prompt that states scope, limits and what the final reply must contain. It is saved in this project's .pi/agents/ and then used as `agent` in swarm_delegate, swarm_team and swarm_workflow.",
-        '- For a one-off swarm_delegate task you can skip the file: pass role:"<system prompt>" and tools:[...] on the task.',
+        '- For a one-off role you can skip the file: swarm_delegate task role:"<system prompt>" + tools:[...]; swarm_team teammate / swarm_workflow stage systemPrompt:"<system prompt>" + tools:[...]. Still a role you write for the task, not a built-in.',
+        "- If swarm_agent define fails twice with the same error, do not repeat it: switch to the inline form above and continue.",
         "- Tool menu: read-only = read, grep, find, ls (bash can run checks but can also write); add edit, write for roles that change code, and isolate those (worktree:true or swarm_team).",
         '- Examples to adapt (not usable as-is): reviewer, researcher, planner, oracle, worker — see swarm_agent action="examples"; `from:"reviewer"` copies one as a starting point.',
         "- Reuse: swarm_agent action=list shows this project's roles; check it before defining a duplicate.",

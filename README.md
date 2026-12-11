@@ -22,7 +22,7 @@ Plus `/swarm` (status, jobs, tasks, log, steer, merge, stop, board, attach, tail
 | `oracle` | read-only (+bash) | questions, advice, trade-offs |
 | `worker` | read, edit, write, bash | implementation (use `worktree: true`) |
 
-**They are examples, not usable roles.** By default (`customRolesOnly: true`) the lead agent must build the roles a project needs with the `swarm_agent` tool, which saves them to that project's `.pi/agents/` (never global). Defined roles work in `swarm_delegate`, `swarm_team` and `swarm_workflow`; `swarm_delegate` also accepts a one-off inline `role` + `tools` on a task.
+**They are examples, not usable roles.** By default (`customRolesOnly: true`) the lead agent must build the roles a project needs with the `swarm_agent` tool, which saves them to that project's `.pi/agents/` (never global). Defined roles work in `swarm_delegate`, `swarm_team` and `swarm_workflow`; every mode also accepts a one-off inline role that is not written to disk: `role` + `tools` on a `swarm_delegate` task, `systemPrompt` + `tools` on a `swarm_team` teammate or `swarm_workflow` stage (the fallback when `swarm_agent define` keeps failing; see `docs/CUSTOM-AGENTS.md`).
 
 ```
 swarm_agent({ action: "define", name: "db-auditor", description: "Audits SQL migrations",

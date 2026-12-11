@@ -6,6 +6,7 @@ import { discoverAgents } from "../src/core/agents.ts";
 import { parseConfig, DEFAULT_CONFIG } from "../src/core/config.ts";
 import { Runtime } from "../src/runtime.ts";
 import { agentTool } from "../src/modes/agent.ts";
+import { teamTool } from "../src/modes/team.ts";
 import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 
 let home: string;
@@ -50,6 +51,44 @@ describe("customRolesOnly (default)", () => {
   it("allows an inline role without an agent, but not without a role", () => {
     const rt = mk();
     expect(rt.resolveAgent(undefined, { inlineRole: true })).toBeUndefined();
+  });
+});
+
+describe("inline roles in every mode (Runtime.agentFor)", () => {
+  it("an inline systemPrompt satisfies custom-roles-only and carries its tools", () => {
+    const rt = mk();
+    const a = rt.agentFor({ systemPrompt: "You audit SQL.", tools: ["read", "grep"] }, "inline:impl")!;
+    expect(a.source).toBe("inline");
+    expect(a.systemPrompt).toBe("You audit SQL.");
+    expect(a.tools).toEqual(["read", "grep"]);
+  });
+  it("tools alone are not a role, and built-ins stay refused", () => {
+    const rt = mk();
+    expect(() => rt.agentFor({ tools: ["read"] }, "x")).toThrow(/No agent given/);
+    expect(() => rt.agentFor({ agent: "reviewer" }, "x")).toThrow(/built-in example/);
+    expect(() => rt.agentFor({}, "x")).toThrow(/swarm_team teammate \/ swarm_workflow stage `systemPrompt`/);
+  });
+  it("a named project role plus inline text appends the text and replaces tools", async () => {
+    const rt = mk();
+    await run(rt, { action: "define", name: "base", description: "d", prompt: "BASE", tools: ["read"] });
+    const a = rt.agentFor({ agent: "base", systemPrompt: "EXTRA", tools: ["read", "ls"] }, "x")!;
+    expect(a.systemPrompt).toBe("BASE\n\nEXTRA");
+    expect(a.tools).toEqual(["read", "ls"]);
+  });
+});
+
+describe("swarm_team create with inline roles (strict mode)", () => {
+  const create = (rt: Runtime, mates: unknown[]) =>
+    teamTool(() => rt).execute("id", { action: "create", name: "t1", teammates: mates, tasks: [] } as never, new AbortController().signal, undefined, { cwd: proj } as never);
+  it("accepts a teammate with an inline systemPrompt and persists it", async () => {
+    const rt = mk();
+    await create(rt, [{ name: "impl", systemPrompt: "You implement.", tools: ["read", "edit"] }]);
+    const team = JSON.parse(fs.readFileSync(path.join(proj, ".pi", "swarm", "teams", "t1", "team.json"), "utf-8"));
+    expect(team.teammates[0]).toMatchObject({ name: "impl", systemPrompt: "You implement.", tools: ["read", "edit"] });
+  });
+  it("rejects a teammate with neither agent nor systemPrompt, and a built-in name", async () => {
+    await expect(create(mk(), [{ name: "impl" }])).rejects.toThrow(/No agent given.*systemPrompt/s);
+    await expect(create(mk(), [{ name: "impl", agent: "worker" }])).rejects.toThrow(/built-in example/);
   });
 });
 

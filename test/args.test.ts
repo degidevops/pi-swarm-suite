@@ -77,6 +77,12 @@ describe("prepareArguments per tool", () => {
     expect(r.stages[0]).toMatchObject({ id: "scan", template: "Audit {item}", items: ["a.ts", "b.ts"], kind: "fanout" });
     expect(r.stages[1].kind).toBe("single");
   });
+  it("inline role fields: teammate/stage aliases, and `prompt` stays the stage template", () => {
+    const t = prepareTeamArgs({ action: "create", name: "t", teammates: [{ name: "a", system_prompt: "SP", tools: "read,grep" }] }) as O;
+    expect(t.teammates[0]).toMatchObject({ systemPrompt: "SP", tools: ["read", "grep"] });
+    const w = prepareWorkflowArgs({ stages: [{ id: "s", prompt: "Audit {item}", items: ["a"], role: "RP", tools: '["read"]' }] }) as O;
+    expect(w.stages[0]).toMatchObject({ template: "Audit {item}", systemPrompt: "RP", tools: ["read"], kind: "fanout" });
+  });
   it("child tools: text/question/decision aliases do not contaminate each other", () => {
     expect(prepareMessageArgs({ recipient: "lead", message: "m" })).toMatchObject({ to: "lead", text: "m" });
     expect(prepareAskArgs({ to: "lead", text: "q?" })).toMatchObject({ question: "q?" });

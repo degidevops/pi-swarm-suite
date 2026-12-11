@@ -48,7 +48,9 @@ export const TeamParams = Type.Object({
     Type.Array(
       Type.Object({
         name: Type.String(),
-        agent: Type.Optional(Type.String({ description: "Agent definition for this teammate" })),
+        agent: Type.Optional(Type.String({ description: "Role name defined with swarm_agent. Give this OR systemPrompt." })),
+        systemPrompt: Type.Optional(Type.String({ description: "Inline role instead of a swarm_agent file: this teammate's system prompt (scope, limits, what the final reply must contain). Use it when swarm_agent define is failing." })),
+        tools: Type.Optional(Type.Array(Type.String(), { description: "Tool allowlist for an inline role (read, grep, find, ls; add edit, write for writers)." })),
         model: Type.Optional(Type.String()),
         title: Type.Optional(Type.String({ description: 'Job title, e.g. "Backend lead"' })),
         role: Type.Optional(Type.String({ description: "What they are responsible for (1-2 sentences). Everyone sees it in the org chart." })),
@@ -214,7 +216,7 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
   if (mates.length > cfg.maxConcurrency) {
     tick(`warning: ${mates.length} teammates but maxConcurrency=${cfg.maxConcurrency} — the extra teammates queue and take turns instead of running in parallel.`);
   }
-  for (const m of mates) rt.resolveAgent(m.agent); // validate before spawning anything
+  for (const m of mates) rt.agentFor(m, `inline:${m.name}`); // validate before spawning anything
   // RT-L1: reviewPolicy "strict" (the default) must never silently skip review. With no
   // `reviewer` configured, fall back to a built-in READ-ONLY inline reviewer — loudly.
   const reviewer = cfg.reviewer ? rt.resolveAgent(cfg.reviewer) : cfg.reviewPolicy === "advisory" ? undefined : rt.defaultReviewer();
@@ -292,7 +294,7 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
           resident: key,
           cwd,
           signal,
-          agent: rt.resolveAgent(mate.agent),
+          agent: rt.agentFor(mate, `inline:${mate.name}`),
           team: { dir, mate: mate.name },
           teamName: team.name,
           // A wake turn only answers mail: force a read-only tool allowlist (team tools for answering
@@ -340,7 +342,7 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
   }, 600);
 
   const executeTask = async (mate: TeamFile["teammates"][number], task: TaskRecord): Promise<void> => {
-    const agent = rt.resolveAgent(mate.agent);
+    const agent = rt.agentFor(mate, `inline:${mate.name}`);
     const teamCtx = { dir, mate: mate.name };
 
     // 1) Optional planning pass (read-only), then wait for the lead's approval.
@@ -756,7 +758,7 @@ export function teamTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeof
     name: "swarm_team",
     label: "Swarm: team",
     description:
-      "Coordinate a team of teammates over a shared task list: dependencies, per-task git worktrees, file-ownership scopes, optional plan approval, quality gates, independent review, live teammate messaging. Each teammate\'s `agent` is a role you define first with swarm_agent (saved per project); built-in names are only examples. Flow: create → run → (approve plans) → review → human runs /swarm merge. Use when tasks depend on each other or modules must be built in order.",
+      "Coordinate a team of teammates over a shared task list: dependencies, per-task git worktrees, file-ownership scopes, optional plan approval, quality gates, independent review, live teammate messaging. Each teammate\'s `agent` is a role you define first with swarm_agent (saved per project), or give the teammate an inline `systemPrompt` + `tools`; built-in names are only examples. Flow: create → run → (approve plans) → review → human runs /swarm merge. Use when tasks depend on each other or modules must be built in order.",
     promptSnippet:
       'swarm_team({ action: "create", name: "feature-x", teammates: [{ name: "impl", agent: "feature-impl" }], tasks: [{ subject: "…", description: "…", files: ["src/x/**"] }] })',
     promptGuidelines: [
@@ -785,7 +787,7 @@ export function teamTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeof
             if (m.name === "lead") throw new Error('teammate name "lead" is reserved');
             if (seen.has(m.name)) throw new Error(`duplicate teammate "${m.name}"`);
             seen.add(m.name);
-            rt.resolveAgent(m.agent);
+            rt.agentFor(m, `inline:${m.name}`);
           }
           const orgProblems = validateOrg(mates);
           if (orgProblems.length) throw new Error(`invalid team structure: ${orgProblems.join("; ")}`);

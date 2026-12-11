@@ -49,7 +49,7 @@ core: tasks (file-per-task, lock) · mailbox (JSONL) · journal (JSONL replay) �
 | `src/child-tools.ts` | teammate-side tools (`team_message`, `team_inbox`, `team_tasks`, `team_task_request`). |
 | `src/modes/delegate.ts` | `swarm_delegate` tool factory. |
 | `src/modes/team.ts` | `swarm_team` tool factory; `runTeam()` (planning pass → worker → scope → gates → review → commit), `mergeTeam()` (conflict-resolution via scratch worktree). |
-| `src/modes/agent.ts` | `swarm_agent` tool: define/list/examples/remove per-project roles (`.pi/agents/*.md`). |
+| `src/modes/agent.ts` | `swarm_agent` tool: define/list/examples/remove per-project roles (`.pi/agents/*.md`). Inline roles (no file) resolve through `Runtime.agentFor` in delegate (`role`), team and workflow (`systemPrompt`). |
 | `src/modes/workflow.ts` | `swarm_workflow` tool factory; fan-out/reduce with journaled resume. |
 | `src/ui.ts` | tool renderers (`renderCallFor`, `renderResultText`). |
 | `src/ui-dashboard.ts` | `DashboardComponent` — TUI overlay for `/swarm board`. |

@@ -19,7 +19,9 @@ const StageSchema = Type.Object({
   template: Type.String({ description: "Prompt. Placeholders: {item} {index} {results} (output of `from` stage) {input}" }),
   items: Type.Optional(Type.Array(Type.String(), { description: "fanout only: the items to fan out over (max 200)" })),
   from: Type.Optional(Type.String({ description: "Earlier stage id whose outputs become {results} (default: previous stage)" })),
-  agent: Type.Optional(Type.String({ description: "Role name defined with swarm_agent (required when the project uses custom roles)" })),
+  agent: Type.Optional(Type.String({ description: "Role name defined with swarm_agent. Give this OR systemPrompt (a role is required when the project uses custom roles)." })),
+  systemPrompt: Type.Optional(Type.String({ description: "Inline role instead of a swarm_agent file: the system prompt for this stage's workers. Use it when swarm_agent define is failing." })),
+  tools: Type.Optional(Type.Array(Type.String(), { description: "Tool allowlist for an inline role (read, grep, find, ls; add edit, write for writers)." })),
   model: Type.Optional(Type.String()),
   concurrency: Type.Optional(Type.Number()),
   worktree: Type.Optional(Type.Boolean({ description: "fanout only: run each item in its own git worktree/branch (for write-heavy fan-out). Branches are reported, never merged." })),
@@ -69,7 +71,7 @@ interface Step {
 async function runWorkflow(rt: Runtime, p: Params, signal: AbortSignal | undefined, note: (m: string) => void): Promise<{ text: string; details: Record<string, unknown> }> {
   const errors = validateWorkflow(p.stages);
   if (errors.length) throw new Error(`Invalid workflow:\n- ${errors.join("\n- ")}`);
-  for (const s of p.stages) rt.resolveAgent(s.agent);
+  for (const s of p.stages) rt.agentFor(s, `inline:${s.id}`);
   const root = p.stages.some((s) => s.worktree) ? await repoRoot(rt.cwd) : undefined;
   if (p.stages.some((s) => s.worktree) && !root) throw new Error("worktree stages require a git repository.");
 
@@ -95,7 +97,7 @@ async function runWorkflow(rt: Runtime, p: Params, signal: AbortSignal | undefin
     const limit = Math.min(s.concurrency ?? rt.config.maxConcurrency, rt.config.maxConcurrency, HARD_MAX_CONCURRENCY);
 
     const runStep = async (prompt: string, index: number): Promise<string | undefined> => {
-      const key = `${s.id}:${index}:${sha1(`${prompt}|${s.agent ?? ""}|${s.model ?? ""}|${s.worktree ? "wt" : ""}|${s.worktree ? runHead : ""}`)}`;
+      const key = `${s.id}:${index}:${sha1(`${prompt}|${s.agent ?? ""}|${s.systemPrompt ?? ""}|${(s.tools ?? []).join(",")}|${s.model ?? ""}|${s.worktree ? "wt" : ""}|${s.worktree ? runHead : ""}`)}`;
       const cached = journal.get(key);
       if (cached !== undefined) {
         const step = JSON.parse(cached) as Step;
@@ -114,7 +116,7 @@ async function runWorkflow(rt: Runtime, p: Params, signal: AbortSignal | undefin
         branch = wt.branch;
       }
       try {
-        const res = await rt.run({ label: `${s.id}#${index + 1}`, task: prompt, agent: rt.resolveAgent(s.agent), model: s.model, cwd, signal });
+        const res = await rt.run({ label: `${s.id}#${index + 1}`, task: prompt, agent: rt.agentFor(s, `inline:${s.id}`), model: s.model, cwd, signal });
         if (res.status !== "ok") {
           failures.push(`${s.id}#${index + 1}: ${res.error ?? res.status}`);
           return undefined;
@@ -187,7 +189,7 @@ export function workflowTool(getRt: (cwd: string) => Runtime): ToolDefinition<ty
     name: "swarm_workflow",
     label: "Swarm: workflow",
     description:
-      "Run a declarative multi-stage workflow: fan out workers over many items in parallel (optionally one git worktree per item), then reduce/verify with a single worker. Every completed step is journaled, so an interrupted run resumes without re-spending tokens (pass runId). background:true returns immediately and notifies you with the result. Best for audits, migrations, large reviews.",
+      "Run a declarative multi-stage workflow: fan out workers over many items in parallel (optionally one git worktree per item), then reduce/verify with a single worker. Every completed step is journaled, so an interrupted run resumes without re-spending tokens (pass runId). background:true returns immediately and notifies you with the result. Each stage needs a role: `agent` defined with swarm_agent, or an inline `systemPrompt` + `tools`. Best for audits, migrations, large reviews.",
     promptSnippet:
       'swarm_workflow({ stages: [{ id: "audit", kind: "fanout", agent: "auditor", items: ["src/a.ts", "src/b.ts"], template: "Audit {item}" }, { id: "report", kind: "single", agent: "auditor", template: "Summarize: {results}" }] })',
     promptGuidelines: [

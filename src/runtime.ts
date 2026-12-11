@@ -202,7 +202,7 @@ export class Runtime {
       if (strict && !opts.inlineRole) {
         throw new Error(
           `No agent given. Custom roles are required in this project: define the role you need with swarm_agent ` +
-            `({ action: "define", name, description, tools, prompt }) and pass it as agent, or (swarm_delegate only) give an inline role. ` +
+            `({ action: "define", name, description, tools, prompt }) and pass it as agent, or give an inline role (swarm_delegate task \`role\`; swarm_team teammate / swarm_workflow stage \`systemPrompt\`). ` +
             `Project agents: ${this.projectAgentNames().join(", ") || "(none yet)"}.`,
         );
       }
@@ -227,6 +227,16 @@ export class Runtime {
       );
     }
     return a;
+  }
+
+  /**
+   * Resolve the agent for a teammate / workflow stage / delegate task: a named project role, an inline role
+   * (`systemPrompt`, optionally with `tools`), or both (inline text is appended to the named role). In custom-roles-only
+   * mode a role is required: a name or an inline systemPrompt (tools alone are not a role).
+   */
+  agentFor(spec: { agent?: string; systemPrompt?: string; tools?: string[] }, label: string): AgentDef | undefined {
+    const inline = !!spec.systemPrompt?.trim();
+    return this.inlineAgent(this.resolveAgent(spec.agent, { inlineRole: inline }), { role: spec.systemPrompt, tools: spec.tools }, label);
   }
 
   projectAgentNames(): string[] {

@@ -26,7 +26,7 @@ The file is written to the project's `.pi/agents/` and is usable immediately as 
 | `examples` | the built-in example roles (prompt, tools, tier) to adapt |
 | `remove` | delete a project role |
 
-## 2. Inline role (one-off, `swarm_delegate` only)
+## 2. Inline role (one-off, any mode)
 
 ```jsonc
 swarm_delegate({ "tasks": [
@@ -36,7 +36,20 @@ swarm_delegate({ "tasks": [
 ```
 
 `role` is the worker's system prompt; `tools` is its allowlist. Nothing is written to disk.
-`swarm_team` and `swarm_workflow` reference agents by name, so define those roles with `swarm_agent`.
+
+`swarm_team` teammates and `swarm_workflow` stages take the same thing as `systemPrompt` + `tools` (their `role` field means something else: a teammate's responsibility, shown in the org chart):
+
+```jsonc
+swarm_team({ "action": "create", "name": "feat", "teammates": [
+  { "name": "impl", "systemPrompt": "You implement the feature in src/x. Run the tests before finishing.", "tools": ["read","grep","find","ls","edit","write","bash"] }
+], "tasks": [ … ] })
+swarm_workflow({ "stages": [
+  { "id": "audit", "kind": "fanout", "items": ["a.ts","b.ts"], "template": "Audit {item}",
+    "systemPrompt": "You audit one file for unsafe SQL. Read-only. Cite file:line.", "tools": ["read","grep","find","ls"] }
+] })
+```
+
+With `agent` as well, the inline text is appended to that role's prompt and `tools` replaces its allowlist. In custom-roles-only mode an inline `systemPrompt` counts as a role (tools alone do not). This is the fallback when `swarm_agent define` keeps failing: the role is still written for the task, not a built-in.
 
 ## Allowing built-ins again
 

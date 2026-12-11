@@ -131,7 +131,8 @@ export function prepareTeamArgs(raw: unknown): unknown {
   coerce(o, ["deps", "files"], asStringArray);
   eachObj(o, "teammates", (m) => {
     alias(m, "name", ["teammate", "member", "id"]);
-    coerce(m, ["owns"], asStringArray);
+    alias(m, "systemPrompt", ["system_prompt", "prompt", "instructions"]);
+    coerce(m, ["owns", "tools"], asStringArray);
   });
   eachObj(o, "tasks", (t) => {
     alias(t, "subject", ["title", "name"]);
@@ -148,7 +149,8 @@ export function prepareWorkflowArgs(raw: unknown): unknown {
   eachObj(o, "stages", (s) => {
     alias(s, "id", ["name", "stage", "stage_id", "stageId"]);
     alias(s, "template", ["prompt", "task", "instructions"]);
-    coerce(s, ["items"], asStringArray);
+    alias(s, "systemPrompt", ["system_prompt", "role"]);
+    coerce(s, ["items", "tools"], asStringArray);
     coerce(s, ["worktree"], asBool);
     coerce(s, ["concurrency"], asNumber);
     // kind is the field models forget most; it is implied by `items`.
