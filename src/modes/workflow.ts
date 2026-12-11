@@ -6,8 +6,9 @@ import type { Runtime } from "../runtime.ts";
 import { Journal } from "../core/journal.ts";
 import { runPool } from "../core/pool.ts";
 import { HARD_MAX_CONCURRENCY } from "../core/config.ts";
-import { assertSafeName, formatTokens, formatUsd, renderTemplate, sha1, truncate } from "../core/util.ts";
+import { assertSafeName, isSafeName, formatTokens, formatUsd, renderTemplate, sha1, truncate } from "../core/util.ts";
 import { commitAll, createWorktree, headSha, removeWorktree, repoRoot, safeDeleteBranch } from "../core/git.ts";
+import { prepareWorkflowArgs } from "../core/args.ts";
 import { renderCallFor, renderResultText } from "../ui.ts";
 
 const StageSchema = Type.Object({
@@ -41,9 +42,10 @@ export function validateWorkflow(stages: Stage[]): string[] {
   const errors: string[] = [];
   const seen = new Set<string>();
   stages.forEach((s, idx) => {
-    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(s.id)) errors.push(`stage ${idx + 1}: invalid id "${s.id}"`);
+    if (!isSafeName(s.id)) errors.push(`stage ${idx + 1}: invalid id ${JSON.stringify(s.id ?? null)} (missing, or not letters/digits/-/_ within 48 chars)`);
     if (seen.has(s.id)) errors.push(`stage ${idx + 1}: duplicate id "${s.id}"`);
-    if (!s.template.trim()) errors.push(`stage "${s.id}": template is empty`);
+    if (s.kind !== "fanout" && s.kind !== "single") errors.push(`stage "${s.id}": kind must be "fanout" or "single" (got ${JSON.stringify(s.kind ?? null)})`);
+    if (typeof s.template !== "string" || !s.template.trim()) errors.push(`stage "${s.id}": template is empty or missing (the prompt; placeholders {item} {results} {input})`);
     if (s.kind === "fanout") {
       if (!s.items?.length) errors.push(`stage "${s.id}": fanout needs a non-empty items array`);
       else if (s.items.length > 200) errors.push(`stage "${s.id}": at most 200 items`);
@@ -192,6 +194,7 @@ export function workflowTool(getRt: (cwd: string) => Runtime): ToolDefinition<ty
       "Use swarm_workflow for large fan-out (many files/modules) followed by a reduce or cold-verify stage. Fanout workers should be read-only unless the stage sets worktree:true. To resume after an interruption, call again with the same runId.",
     ],
     parameters: WorkflowParams,
+    prepareArguments: prepareWorkflowArgs as never,
     renderCall: renderCallFor<Params>("swarm_workflow", (a) => `${a.stages.map((s) => s.id).join(" → ")}${a.background ? " (background)" : ""}${a.runId ? ` resume ${a.runId}` : ""}`),
     renderResult: renderResultText,
     async execute(_id, p: Params, signal, onUpdate, ctx) {

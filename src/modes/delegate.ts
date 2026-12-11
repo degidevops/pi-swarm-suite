@@ -6,6 +6,7 @@ import { runPool } from "../core/pool.ts";
 import { commitAll, createWorktree, headSha, removeWorktree, repoRoot, safeDeleteBranch } from "../core/git.ts";
 import { formatTokens, formatUsd, renderTemplate, truncate } from "../core/util.ts";
 import { addUsage, emptyUsage } from "../types.ts";
+import { prepareDelegateArgs } from "../core/args.ts";
 import { renderCallFor, renderResultText } from "../ui.ts";
 
 export const DelegateParams = Type.Object({
@@ -43,10 +44,15 @@ export function delegateTool(getRt: (cwd: string) => Runtime): ToolDefinition<ty
       "Give each swarm_delegate task full context: workers cannot see this conversation. Never let two parallel tasks edit the same files; set worktree=true for tasks that write.",
     ],
     parameters: DelegateParams,
+    prepareArguments: prepareDelegateArgs as never,
     renderCall: renderCallFor<Params>("swarm_delegate", (a) => `${a.tasks.length} task(s)${a.chain ? " chained" : " parallel"}`),
     renderResult: renderResultText,
     async execute(_id, params: Params, signal, onUpdate, ctx) {
       const rt = getRt(ctx.cwd);
+      const empty = params.tasks.findIndex((t) => typeof t.task !== "string" || !t.task.trim());
+      if (empty >= 0) {
+        throw new Error(`tasks[${empty}].task is empty or missing: every task needs self-contained instructions in "task" (workers cannot see this conversation). Received keys: ${Object.keys(params.tasks[empty] ?? {}).join(", ") || "none"}.`);
+      }
       const runId = Date.now().toString(36);
       const root = params.tasks.some((t) => t.worktree) ? await repoRoot(rt.cwd) : undefined;
       if (params.tasks.some((t) => t.worktree) && !root) throw new Error("worktree=true requires the working directory to be inside a git repository.");

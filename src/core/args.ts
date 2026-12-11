@@ -1,0 +1,197 @@
+/**
+ * Argument normalisation for model-produced tool calls (wired as `prepareArguments`, which pi runs BEFORE schema
+ * validation). Weaker models routinely: drop or rename a field ("role" instead of "name"), send arrays as JSON
+ * strings or comma lists, send numbers where ids are strings (deps: [1, 2]), or send "true" instead of true.
+ * Every helper is total: it never throws and leaves values it does not understand untouched, so schema validation
+ * and the tool's own checks still report the real problem.
+ */
+
+export type Obj = Record<string, unknown>;
+
+export const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
+
+const blank = (v: unknown): boolean => v === undefined || v === null || (typeof v === "string" && !v.trim());
+
+/** Parse a JSON string holding an object/array ("[...]" / "{...}"); anything else is returned unchanged. */
+export function parseJsonish(v: unknown): unknown {
+  if (typeof v !== "string") return v;
+  const t = v.trim();
+  if (!(t.startsWith("[") || t.startsWith("{"))) return v;
+  try {
+    return JSON.parse(t);
+  } catch {
+    return v;
+  }
+}
+
+/** number/boolean -> string (ids such as taskId: 1). */
+export function asString(v: unknown): unknown {
+  return typeof v === "number" || typeof v === "boolean" ? String(v) : v;
+}
+
+/** "true"/"false"/"yes"/"no" -> boolean. */
+export function asBool(v: unknown): unknown {
+  if (typeof v !== "string") return v;
+  const t = v.trim().toLowerCase();
+  if (t === "true" || t === "yes") return true;
+  if (t === "false" || t === "no") return false;
+  return v;
+}
+
+export function asNumber(v: unknown): unknown {
+  if (typeof v !== "string" || !v.trim()) return v;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : v;
+}
+
+/** JSON array string, comma/newline list, single value or array of numbers -> string[]. */
+export function asStringArray(v: unknown): unknown {
+  let x = parseJsonish(v);
+  if (typeof x === "string") x = x.split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
+  else if (typeof x === "number") x = [String(x)];
+  if (Array.isArray(x)) return x.map((e) => asString(e));
+  return x;
+}
+
+/** JSON array string or a single object -> array of objects (the objects themselves are returned as parsed). */
+export function asObjArray(v: unknown): unknown {
+  const x = parseJsonish(v);
+  if (isObj(x)) return [x];
+  return x;
+}
+
+/** If `key` is blank, take the first non-blank alias (and drop all aliases). Mutates `o`. */
+export function alias(o: Obj, key: string, aliases: string[]): void {
+  if (blank(o[key])) {
+    for (const a of aliases) {
+      if (!blank(o[a])) {
+        o[key] = o[a];
+        break;
+      }
+    }
+  }
+  for (const a of aliases) if (a !== key) delete o[a];
+}
+
+/** Apply a coercer to the listed keys of `o` (only when present). Mutates `o`. */
+export function coerce(o: Obj, keys: string[], fn: (v: unknown) => unknown): void {
+  for (const k of keys) if (o[k] !== undefined) o[k] = fn(o[k]);
+}
+
+/** Shallow-copy the raw args into a mutable object; non-objects (or a JSON string of one) are returned as-is. */
+export function begin(raw: unknown): Obj | undefined {
+  const x = parseJsonish(raw);
+  return isObj(x) ? { ...x } : undefined;
+}
+
+/** Map each element of o[key] (after asObjArray) through `fn` on a copy. Mutates `o`. */
+export function eachObj(o: Obj, key: string, fn: (item: Obj) => void): void {
+  if (o[key] === undefined) return;
+  const arr = asObjArray(o[key]);
+  o[key] = Array.isArray(arr) ? arr.map((e) => (isObj(e) ? (() => { const c = { ...e }; fn(c); return c; })() : e)) : arr;
+}
+
+// ── per-tool normalisers ──────────────────────────────────────────────────────────────────────────
+
+const TASK_TEXT = ["prompt", "instructions", "instruction", "description", "message"];
+
+export function prepareAgentArgs(raw: unknown): unknown {
+  const o = begin(raw);
+  if (!o) return raw;
+  alias(o, "name", ["role", "role_name", "roleName", "agent", "agent_name", "agentName", "id", "title", "label", "identifier"]);
+  alias(o, "prompt", ["system_prompt", "systemPrompt", "instructions"]);
+  coerce(o, ["tools"], asStringArray);
+  coerce(o, ["overwrite"], asBool);
+  return o;
+}
+
+export function prepareDelegateArgs(raw: unknown): unknown {
+  const o = begin(raw);
+  if (!o) return raw;
+  alias(o, "tasks", ["task_list", "taskList", "jobs"]);
+  eachObj(o, "tasks", (t) => {
+    alias(t, "task", TASK_TEXT);
+    alias(t, "agent", ["agent_name", "agentName", "name"]);
+    coerce(t, ["tools"], asStringArray);
+    coerce(t, ["worktree"], asBool);
+  });
+  coerce(o, ["chain"], asBool);
+  return o;
+}
+
+export function prepareTeamArgs(raw: unknown): unknown {
+  const o = begin(raw);
+  if (!o) return raw;
+  alias(o, "name", ["team", "team_name", "teamName"]);
+  alias(o, "to", ["recipient", "teammate"]);
+  alias(o, "text", ["message", "content", "body"]);
+  alias(o, "subject", ["title"]);
+  coerce(o, ["taskId", "to", "text"], asString);
+  coerce(o, ["background", "plan"], asBool);
+  coerce(o, ["deps", "files"], asStringArray);
+  eachObj(o, "teammates", (m) => {
+    alias(m, "name", ["teammate", "member", "id"]);
+    coerce(m, ["owns"], asStringArray);
+  });
+  eachObj(o, "tasks", (t) => {
+    alias(t, "subject", ["title", "name"]);
+    alias(t, "description", ["task", "prompt", "instructions", "details"]);
+    coerce(t, ["deps", "files"], asStringArray);
+    coerce(t, ["plan"], asBool);
+  });
+  return o;
+}
+
+export function prepareWorkflowArgs(raw: unknown): unknown {
+  const o = begin(raw);
+  if (!o) return raw;
+  eachObj(o, "stages", (s) => {
+    alias(s, "id", ["name", "stage", "stage_id", "stageId"]);
+    alias(s, "template", ["prompt", "task", "instructions"]);
+    coerce(s, ["items"], asStringArray);
+    coerce(s, ["worktree"], asBool);
+    coerce(s, ["concurrency"], asNumber);
+    // kind is the field models forget most; it is implied by `items`.
+    if (blank(s.kind)) s.kind = Array.isArray(s.items) && s.items.length ? "fanout" : "single";
+  });
+  coerce(o, ["background"], asBool);
+  coerce(o, ["runId"], asString);
+  return o;
+}
+
+/** child tools — one normaliser per tool, because "text"/"message" is canonical in one and an alias in another. */
+export function prepareMessageArgs(raw: unknown): unknown {
+  const o = begin(raw);
+  if (!o) return raw;
+  alias(o, "to", ["recipient", "teammate"]);
+  alias(o, "text", ["message", "content", "body"]);
+  coerce(o, ["replyTo"], asString);
+  return o;
+}
+
+export function prepareAskArgs(raw: unknown): unknown {
+  const o = begin(raw);
+  if (!o) return raw;
+  alias(o, "to", ["recipient", "teammate"]);
+  alias(o, "question", ["text", "message", "content"]);
+  coerce(o, ["waitSec"], asNumber);
+  return o;
+}
+
+export function prepareDecideArgs(raw: unknown): unknown {
+  const o = begin(raw);
+  if (!o) return raw;
+  alias(o, "decision", ["text", "message", "content"]);
+  coerce(o, ["notify"], asStringArray);
+  return o;
+}
+
+export function prepareTaskRequestArgs(raw: unknown): unknown {
+  const o = begin(raw);
+  if (!o) return raw;
+  alias(o, "subject", ["title"]);
+  alias(o, "description", ["task", "details", "instructions"]);
+  coerce(o, ["deps", "files"], asStringArray);
+  coerce(o, ["plan"], asBool);
+  return o;
+}

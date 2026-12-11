@@ -21,6 +21,7 @@ import { formatOutcomes, runMergeQueue, type QueueOutcome } from "../core/merge-
 import { appendTranscript, readTranscript, transcriptDir } from "../core/transcript.ts";
 import { assertSafeName, formatTokens, formatUsd, sleep, truncate } from "../core/util.ts";
 import { readTeamRunning, writeTeamRunning, removeTeamRunning } from "../core/attach.ts";
+import { prepareTeamArgs } from "../core/args.ts";
 import { renderCallFor, renderResultText } from "../ui.ts";
 
 export const TeamParams = Type.Object({
@@ -762,10 +763,14 @@ export function teamTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeof
       "With swarm_team, split work along module boundaries, declare deps, and give each task a `files` scope so teammates cannot collide. Use background:true for long runs and keep working; you are notified when it settles. Agents never merge: tell the user to run /swarm merge <team> after review.",
     ],
     parameters: TeamParams,
+    prepareArguments: prepareTeamArgs as never,
     renderCall: renderCallFor<Params>("swarm_team", (a) => `${a.action} ${a.name}${a.background ? " (background)" : ""}`),
     renderResult: renderResultText,
     async execute(_id, p: Params, signal, onUpdate, ctx) {
       const rt = getRt(ctx.cwd);
+      if (typeof p.name !== "string" || !p.name.trim()) {
+        throw new Error(`swarm_team ${p.action} needs "name" (the team's identifier, e.g. "feature-x") but none arrived. Invalid team name (missing). Resend the same call with "name" set.`);
+      }
       const dir = teamDir(rt.cwd, p.name);
       const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], details: {} as Record<string, unknown> });
 

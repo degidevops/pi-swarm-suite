@@ -5,6 +5,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Runtime } from "../runtime.ts";
 import { BUILT_IN_AGENTS, projectAgentsDirForWrite, serializeAgent } from "../core/agents.ts";
 import { assertSafeName, isSafeName, slugifyName } from "../core/util.ts";
+import { prepareAgentArgs } from "../core/args.ts";
 import { renderCallFor, renderResultText } from "../ui.ts";
 
 const KNOWN_TOOLS = new Set(["read", "bash", "edit", "write", "grep", "find", "ls"]);
@@ -67,6 +68,7 @@ export function agentTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeo
       "Roles are yours to build: before calling swarm_delegate/swarm_team/swarm_workflow, define each role with swarm_agent, tailored to this project and task (least-privilege tools, a prompt that states scope and what the final reply must contain). Do not rely on the built-in example names.",
     ],
     parameters: AgentParams,
+    prepareArguments: prepareAgentArgs as never,
     renderCall: renderCallFor<Params>("swarm_agent", (a) => `${a.action}${a.name ? ` ${a.name}` : ""}`),
     renderResult: renderResultText,
     async execute(_id, p: Params, _signal, _onUpdate, ctx) {

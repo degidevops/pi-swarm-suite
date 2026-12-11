@@ -42,7 +42,7 @@ export function readTranscript(cwd: string, team: string, taskId: string): Trans
 }
 
 function assertSafeName(name: string, what: string): string {
-  if (!/^[A-Za-z0-9._-]+$/.test(name) || name === ".." || name.includes("/") || name.includes("\\")) {
+  if (typeof name !== "string" || !/^[A-Za-z0-9._-]+$/.test(name) || name === ".." || name.includes("/") || name.includes("\\")) {
     throw new Error(`Unsafe ${what}: ${name}`);
   }
   return name;

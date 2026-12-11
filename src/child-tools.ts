@@ -1,3 +1,4 @@
+import { prepareMessageArgs, prepareAskArgs, prepareDecideArgs, prepareTaskRequestArgs } from "./core/args.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Type } from "typebox";
@@ -82,6 +83,7 @@ export function registerChildTools(pi: ExtensionAPI, teamDir: string, me: string
     label: "Team: message",
     description:
       "Send a short message to a teammate (name), 'lead', '@manager' (your escalation path), '@owner:<path>' (whoever owns that file), or 'all'. Delivered immediately if they are working, otherwise with their next task. kind: info (default), question, answer (set replyTo to the question's id), blocker, handoff, review_request, decision. Use team_ask instead when you need the answer to continue.",
+    prepareArguments: prepareMessageArgs as never,
     parameters: Type.Object({
       to: Type.String({ description: "teammate name, 'lead', '@manager', '@owner:<path>', or 'all'" }),
       text: Type.String(),
@@ -89,6 +91,7 @@ export function registerChildTools(pi: ExtensionAPI, teamDir: string, me: string
       replyTo: Type.Optional(Type.String({ description: "id of the message you are answering (kind=answer)" })),
     }),
     async execute(_id, p) {
+      if (!p.to || !p.text) throw new Error(`team_message needs "to" and "text" (received: ${Object.keys(p).join(", ") || "nothing"}).`);
       const kind = kindOf(p.kind, p.replyTo ? "answer" : "info");
       if (p.to === "all") return text(`sent to ${box.broadcast(me, known().filter((n) => n !== me && n !== "lead"), p.text, { kind })} teammate(s)`);
       const to = recipient(p.to);
@@ -103,12 +106,14 @@ export function registerChildTools(pi: ExtensionAPI, teamDir: string, me: string
     label: "Team: ask",
     description:
       "Ask a teammate (or '@manager', '@owner:<path>', 'lead') a question and WAIT for their answer (default 2 min). Use when you cannot continue without it. If they are not working right now the question is queued and this returns at once: continue with a stated assumption or escalate to @manager.",
+    prepareArguments: prepareAskArgs as never,
     parameters: Type.Object({
       to: Type.String({ description: "teammate name, 'lead', '@manager' or '@owner:<path>'" }),
       question: Type.String({ description: "Self-contained question; include the file/interface you are asking about" }),
       waitSec: Type.Optional(Type.Number({ description: `Seconds to wait (default ${ASK_DEFAULT_SEC}, max ${ASK_MAX_SEC})` })),
     }),
     async execute(_id, p, signal) {
+      if (!p.to || !p.question) throw new Error(`team_ask needs "to" and "question" (received: ${Object.keys(p).join(", ") || "nothing"}).`);
       const to = recipient(p.to);
       const sent = box.send(me, to, p.question, { kind: "question" });
       appendLog(log, "message", { from: me, to, kind: "question" });
@@ -155,11 +160,13 @@ export function registerChildTools(pi: ExtensionAPI, teamDir: string, me: string
     name: "team_decide",
     label: "Team: decide",
     description: "Record a decision everyone must respect (API shape, naming, trade-off, scope ruling) in the shared decision log, and tell the people it affects. Read the log with team_decisions.",
+    prepareArguments: prepareDecideArgs as never,
     parameters: Type.Object({
       decision: Type.String({ description: "The decision and the reason, in one or two sentences" }),
       notify: Type.Optional(Type.Array(Type.String(), { description: "Teammates (or 'all') to tell right away" })),
     }),
     async execute(_id, p) {
+      if (!p.decision?.trim()) throw new Error(`team_decide needs "decision" (received: ${Object.keys(p).join(", ") || "nothing"}).`);
       fs.appendFileSync(decisionsFile, `- [${new Date().toISOString().slice(0, 16).replace("T", " ")}] ${me}: ${p.decision.replace(/\s+/g, " ").trim()}\n`);
       appendLog(log, "decision", { by: me });
       const targets = p.notify?.includes("all") ? known().filter((n) => n !== me && n !== "lead") : (p.notify ?? []).map(recipient);
@@ -199,6 +206,7 @@ export function registerChildTools(pi: ExtensionAPI, teamDir: string, me: string
     name: "team_task_request",
     label: "Team: request task",
     description: "Request a new task on the team's shared task list. The task starts pending and needs the lead's plan approval before anyone implements it.",
+    prepareArguments: prepareTaskRequestArgs as never,
     parameters: Type.Object({
       subject: Type.String({ description: "Task subject" }),
       description: Type.String({ description: "Complete instructions incl. acceptance criteria" }),

@@ -17,13 +17,19 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
 
-export function isSafeName(name: string): boolean {
-  return SAFE_NAME.test(name);
+export function isSafeName(name: unknown): name is string {
+  // typeof guard: RegExp.test coerces, so undefined/null/123 would otherwise pass as "undefined"/"null"/"123".
+  return typeof name === "string" && SAFE_NAME.test(name);
 }
 
-export function assertSafeName(name: string, what = "name"): string {
+export function assertSafeName(name: unknown, what = "name"): string {
   if (!isSafeName(name)) {
-    throw new Error(`Invalid ${what} "${name}": use letters, digits, "-" or "_" (max 48 chars, must start alphanumeric).`);
+    const missing = name === undefined || name === null || name === "";
+    throw new Error(
+      `Invalid ${what} ${typeof name === "string" ? `"${name}"` : `(${name === undefined ? "missing" : typeof name})`}` +
+        `${missing ? ": empty or never arrived — send it explicitly" : ""}` +
+        `: use letters, digits, "-" or "_" (max 48 chars, must start alphanumeric).`,
+    );
   }
   return name;
 }
