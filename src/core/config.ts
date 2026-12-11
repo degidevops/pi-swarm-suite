@@ -28,19 +28,19 @@ function parseBudget(raw: unknown, prefix: string, warnings: string[]): BudgetLi
   }
   const r = raw as Record<string, unknown>;
   const out: BudgetLimit = {};
-  if (r.usd !== undefined) {
+  if (r.usd !== undefined && r.usd !== null && r.usd !== 0) {
     if (typeof r.usd === "number" && r.usd > 0) out.usd = r.usd;
     else warnings.push(`${prefix}.usd must be a positive number`);
   }
-  if (r.tokens !== undefined) {
+  if (r.tokens !== undefined && r.tokens !== null && r.tokens !== 0) {
     if (typeof r.tokens === "number" && r.tokens > 0) out.tokens = Math.floor(r.tokens);
     else warnings.push(`${prefix}.tokens must be a positive number`);
   }
-  if (r.turns !== undefined) {
+  if (r.turns !== undefined && r.turns !== null && r.turns !== 0) {
     if (typeof r.turns === "number" && r.turns > 0) out.turns = Math.floor(r.turns);
     else warnings.push(`${prefix}.turns must be a positive number`);
   }
-  if (r.wallSec !== undefined) {
+  if (r.wallSec !== undefined && r.wallSec !== null && r.wallSec !== 0) {
     if (typeof r.wallSec === "number" && r.wallSec > 0) out.wallSec = Math.floor(r.wallSec);
     else warnings.push(`${prefix}.wallSec must be a positive number`);
   }
@@ -61,12 +61,16 @@ export function parseConfig(raw: unknown): { config: Partial<SwarmConfig>; warni
       config.maxConcurrency = Math.min(Math.floor(r.maxConcurrency), HARD_MAX_CONCURRENCY);
     } else warnings.push("maxConcurrency must be a number >= 1");
   }
-  if (r.budgetUsd !== undefined) {
+  // 0 or null = explicitly unlimited; the key is kept (as undefined) so a project file can lift a global cap.
+  if (r.budgetUsd === 0 || r.budgetUsd === null) config.budgetUsd = undefined;
+  else if (r.budgetUsd !== undefined) {
     if (typeof r.budgetUsd === "number" && r.budgetUsd > 0) config.budgetUsd = r.budgetUsd;
     else warnings.push("budgetUsd must be a positive number");
   }
-  if (r.budget !== undefined) config.budget = parseBudget(r.budget, "budget", warnings);
-  if (r.perTask !== undefined) config.perTask = parseBudget(r.perTask, "perTask", warnings);
+  if (r.budget === null) config.budget = undefined;
+  else if (r.budget !== undefined) config.budget = parseBudget(r.budget, "budget", warnings);
+  if (r.perTask === null) config.perTask = undefined;
+  else if (r.perTask !== undefined) config.perTask = parseBudget(r.perTask, "perTask", warnings);
   if (r.wake !== undefined) {
     if (typeof r.wake === "object" && r.wake !== null && !Array.isArray(r.wake)) {
       const w = r.wake as Record<string, unknown>;

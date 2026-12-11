@@ -234,3 +234,25 @@ describe("runGates", () => {
     expect(r.results[1]?.output).toContain("bad");
   });
 });
+
+describe("budget unset / zero = unlimited", () => {
+  it("a ledger with no budget never blocks", async () => {
+    const { Ledger } = await import("../src/core/ledger.ts");
+    const l = new Ledger({});
+    l.add({ cost: 9999, input: 1e9, output: 1e9 });
+    expect(l.exceeded()).toBe(false);
+    expect(l.wouldExceed(1e6)).toBe(false);
+  });
+  it("0 / null mean unlimited without warnings", async () => {
+    const { parseConfig } = await import("../src/core/config.ts");
+    const r = parseConfig({ budgetUsd: 0, budget: { usd: 0, tokens: 0 }, perTask: null });
+    expect(r.warnings).toEqual([]);
+    expect("budgetUsd" in r.config && r.config.budgetUsd === undefined).toBe(true);
+    expect(r.config.budget).toBeUndefined();
+    expect(r.config.perTask).toBeUndefined();
+  });
+  it("negative still warns", async () => {
+    const { parseConfig } = await import("../src/core/config.ts");
+    expect(parseConfig({ budgetUsd: -1 }).warnings.length).toBe(1);
+  });
+});
