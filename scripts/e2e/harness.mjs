@@ -208,7 +208,7 @@ export function writeMockModels(cfgDir, port) {
  * Run one headless lead session. Resolves with every tool result the lead saw.
  * `-e` loads the working-tree extension unless `installed` (the package was `pi install`ed).
  */
-export function runPi(sandbox, prompt, { model = "mock/mock-model", approve = true, installed = false, env = {}, unsetEnv = [], timeoutMs = 120_000, keepEvents = false } = {}) {
+export function runPi(sandbox, prompt, { model = "mock/mock-model", approve = true, installed = false, env = {}, unsetEnv = [], timeoutMs = 120_000, keepEvents = false, idleMs = 0, maxToolCalls = 0 } = {}) {
   const args = ["--mode", "json", "--no-session", "--offline", "--model", model, approve ? "--approve" : "--no-approve"];
   if (!installed) args.push("-e", EXTENSION);
   args.push("-p", prompt);
@@ -230,6 +230,14 @@ export function runPi(sandbox, prompt, { model = "mock/mock-model", approve = tr
     let stderr = "";
     let buffer = "";
     let timedOut = false;
+    // M-5 (AUDIT-0.8-realmodel): the wall-clock timeout was the only bound — add an idle watchdog
+    // (kill after `idleMs` of process silence) and a tool-storm cap (`maxToolCalls`), both opt-in (0 = off).
+    let stalled = false;
+    let storm = false;
+    let toolStarts = 0;
+    let lastActivity = Date.now();
+    const errorStops = [];
+    const retryEvents = [];
     const killGroup = () => {
       try {
         process.kill(-child.pid, "SIGKILL");
@@ -241,6 +249,15 @@ export function runPi(sandbox, prompt, { model = "mock/mock-model", approve = tr
       timedOut = true;
       killGroup();
     }, timeoutMs);
+    const idleTimer =
+      idleMs > 0
+        ? setInterval(() => {
+            if (Date.now() - lastActivity >= idleMs) {
+              stalled = true;
+              killGroup();
+            }
+          }, Math.min(idleMs, 30_000))
+        : null;
     const onLine = (line) => {
       let ev;
       try {
@@ -248,12 +265,21 @@ export function runPi(sandbox, prompt, { model = "mock/mock-model", approve = tr
       } catch {
         return;
       }
-      if (ev.type === "tool_execution_start") calls.push({ tool: ev.toolName, args: ev.args });
-      if (keepEvents && (ev.type === "tool_execution_start" || ev.type === "tool_execution_end" || ev.type === "message_end")) events.push(line);
+      lastActivity = Date.now();
+      if (ev.type === "tool_execution_start") {
+        calls.push({ tool: ev.toolName, args: ev.args });
+        toolStarts++;
+        if (maxToolCalls > 0 && toolStarts > maxToolCalls) storm = true;
+      }
+      // H-5: retry/error events used to be filtered out, so a rate-limit death was unclassifiable.
+      if (ev.type === "auto_retry_start" || ev.type === "auto_retry_end") retryEvents.push(ev);
+      if (keepEvents && (ev.type === "tool_execution_start" || ev.type === "tool_execution_end" || ev.type === "message_end" || ev.type === "auto_retry_start" || ev.type === "auto_retry_end")) events.push(line);
       if (ev.type === "message_end" && ev.message?.role === "assistant") {
         usage.input += ev.message.usage?.input ?? 0;
         usage.output += ev.message.usage?.output ?? 0;
         usage.cost += ev.message.usage?.cost?.total ?? 0;
+        if (ev.message.stopReason === "error" || ev.message.errorMessage)
+          errorStops.push({ stopReason: ev.message.stopReason ?? "", errorMessage: ev.message.errorMessage ?? "" });
       }
       if (ev.type === "tool_execution_end") {
         results.push({ tool: ev.toolName, isError: !!ev.isError, text: flatten(ev.result?.content) });
@@ -261,6 +287,7 @@ export function runPi(sandbox, prompt, { model = "mock/mock-model", approve = tr
       if (ev.type === "message_end" && ev.message?.role === "assistant") text = flatten(ev.message.content) || text;
     };
     child.stdout.on("data", (d) => {
+      lastActivity = Date.now();
       buffer += d.toString();
       const lines = buffer.split("\n");
       buffer = lines.pop() ?? "";
@@ -269,9 +296,10 @@ export function runPi(sandbox, prompt, { model = "mock/mock-model", approve = tr
     child.stderr.on("data", (d) => (stderr = (stderr + d).slice(-4000)));
     const finish = (code, error) => {
       clearTimeout(timer);
+      if (idleTimer) clearInterval(idleTimer);
       if (buffer) onLine(buffer);
       killGroup();
-      resolve({ code, results, calls, events, usage, text, stderr: error ?? stderr, timedOut });
+      resolve({ code, results, calls, events, usage, text, stderr: error ?? stderr, timedOut, stalled, storm, errorStops, retryEvents });
     };
     child.on("error", (e) => finish(null, `failed to start pi: ${e.message}`));
     child.on("close", (code) => finish(code));
@@ -359,7 +387,13 @@ export const KNOWN_FINDINGS_FILE = path.join(REPO_ROOT, "scripts", "e2e", "known
 export async function runSuite({ name, title, scenarios, argv = process.argv.slice(2) }) {
   const known = JSON.parse(fs.readFileSync(KNOWN_FINDINGS_FILE, "utf8"));
   const strict = argv.includes("--strict") || process.env.SWARM_STRICT === "true" || process.env.SWARM_STRICT === "1";
-  const only = argv.includes("--only") ? argv[argv.indexOf("--only") + 1] : undefined;
+  // L-4: `--only` without a value used to silently select ALL scenarios; SWARM_ONLY had no fallback here.
+  const onlyIdx = argv.indexOf("--only");
+  const only = onlyIdx >= 0 ? argv[onlyIdx + 1] : process.env.SWARM_ONLY || undefined;
+  if (onlyIdx >= 0 && (!only || only.startsWith("-"))) {
+    console.error(`${name}: --only needs a scenario id (e.g. ${scenarios[0]?.id ?? "R-XX-00"}).`);
+    process.exit(1);
+  }
   const selected = scenarios.filter((s) => !only || s.id === only);
   if (!selected.length) {
     console.error(`${name}: no scenario "${only}". Known: ${scenarios.map((s) => s.id).join(", ")}`);

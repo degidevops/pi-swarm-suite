@@ -138,8 +138,9 @@ describe("swarm_agent", () => {
 
   it("requires a trusted project, a description and a prompt", async () => {
     await expect(run(mk(false), { action: "define", name: "x", description: "d", prompt: "p" })).rejects.toThrow(/not trusted/);
-    await expect(run(mk(), { action: "define", name: "x", prompt: "p" })).rejects.toThrow(/description/);
-    await expect(run(mk(), { action: "define", name: "x", description: "d" })).rejects.toThrow(/prompt/);
+    // Invariant 14: the error names the missing field, the keys that arrived, and a complete retry example (M-1).
+    await expect(run(mk(), { action: "define", name: "x", prompt: "p" })).rejects.toThrow(/description.*received: action, name, prompt.*Retry with all fields in ONE call/s);
+    await expect(run(mk(), { action: "define", name: "x", description: "d" })).rejects.toThrow(/prompt.*received: action, name, description.*Retry with all fields in ONE call/s);
   });
 
   it("warns on write-capable roles, list/examples work, remove deletes only project roles", async () => {

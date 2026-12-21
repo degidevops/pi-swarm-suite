@@ -94,8 +94,19 @@ export function agentTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeo
           if (p.from && !base) throw new Error(`Unknown "from" agent "${p.from}". Known: ${[...rt.agents.keys()].join(", ")}.`);
           const description = (p.description ?? base?.description ?? "").trim();
           const prompt = (p.prompt ?? base?.systemPrompt ?? "").trim();
-          if (!description) throw new Error("define requires description (one line: what the role is for).");
-          if (!prompt) throw new Error("define requires prompt (the role's system prompt), or `from` to start from an example.");
+          // Invariant 14: say which keys arrived and show a complete retry example, so a weak model can fix the call.
+          const got = Object.keys(p).filter((k) => (p as Record<string, unknown>)[k] !== undefined);
+          const retryExample =
+            `Retry with all fields in ONE call, e.g. swarm_agent({ "action": "define", "name": "db-auditor", ` +
+            `"description": "Audits SQL migrations", "tools": ["read","grep","find","ls"], "prompt": "You audit migrations/. Never modify files." }).`;
+          if (!description)
+            throw new Error(
+              `define requires description (one line: what the role is for), but none arrived (received: ${got.join(", ") || "nothing"}). ${retryExample}`,
+            );
+          if (!prompt)
+            throw new Error(
+              `define requires prompt (the role's system prompt), or \`from\` to start from an example, but neither arrived (received: ${got.join(", ") || "nothing"}). ${retryExample}`,
+            );
           const tools = p.tools ?? base?.tools;
           const unknown = (tools ?? []).filter((t) => !KNOWN_TOOLS.has(t));
 

@@ -43,12 +43,32 @@ const KEY = env.PI_TEST_API_KEY.trim();
 const PROVIDER = env.PI_TEST_PROVIDER.trim();
 const MODEL = env.PI_TEST_MODEL.trim();
 const BASE_URL = env.PI_TEST_BASE_URL?.trim();
-const REPEAT = Math.max(1, Number(env.PI_TEST_REPEAT) || 1);
-const TIMEOUT_MS = (Number(env.PI_TEST_TIMEOUT_SECS) || 900) * 1000;
-const TOKEN_BUDGET = Number(env.PI_TEST_TOKEN_BUDGET) || 600_000;
+// M-5 (AUDIT-0.8-realmodel): invalid numeric env values used to fall back silently; now they warn.
+const numEnv = (name, dflt) => {
+  const raw = env[name]?.trim();
+  if (!raw) return dflt;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) {
+    console.warn(`realmodel: ${name}="${raw}" is not a positive number; using ${dflt}`);
+    return dflt;
+  }
+  return n;
+};
+const REPEAT = Math.max(1, Math.floor(numEnv("PI_TEST_REPEAT", 1)));
+const TIMEOUT_MS = numEnv("PI_TEST_TIMEOUT_SECS", 900) * 1000;
+const TOKEN_BUDGET = numEnv("PI_TEST_TOKEN_BUDGET", 600_000);
+const IDLE_MS = numEnv("PI_TEST_IDLE_SECS", 300) * 1000;
+const MAX_TOOL_CALLS = Math.floor(numEnv("PI_TEST_MAX_TOOL_CALLS", 150));
+const COOLDOWN_MS = numEnv("PI_TEST_COOLDOWN_SECS", 30) * 1000;
 const argv = process.argv.slice(2);
-const strict = argv.includes("--strict") || env.SWARM_STRICT === "true";
-const only = argv.includes("--only") ? argv[argv.indexOf("--only") + 1] : env.SWARM_ONLY || undefined;
+const strict = argv.includes("--strict") || env.SWARM_STRICT === "true" || env.SWARM_STRICT === "1";
+// L-4: `--only` without a value used to silently select ALL scenarios.
+const onlyIdx = argv.indexOf("--only");
+const only = onlyIdx >= 0 ? argv[onlyIdx + 1] : env.SWARM_ONLY || undefined;
+if (onlyIdx >= 0 && (!only || only.startsWith("-"))) {
+  console.error(`realmodel: --only needs a scenario id (e.g. R-DF-02).`);
+  process.exit(1);
+}
 
 const OUT = path.resolve(env.SWARM_REPORT_DIR || path.join(REPO_ROOT, "reports"));
 const EVIDENCE = path.join(OUT, "evidence");
@@ -71,6 +91,11 @@ function configure(sandbox) {
       },
     };
   }
+  // H-3 (AUDIT-0.8-realmodel): pi's defaults (3 retries × 2 s base ≈ 14 s) explain the observed
+  // "died in 15 s on 429" runs. Raise the budget so transient rate limits are survivable.
+  files["settings.json"] = {
+    retry: { enabled: true, maxRetries: numEnv("PI_TEST_RETRY_MAX", 6), baseDelayMs: numEnv("PI_TEST_RETRY_BASE_MS", 5_000) },
+  };
   // A stored credential takes priority over models.json, and children inherit the config dir.
   // "$$" and "$!" keep pi from interpolating or executing a literal key.
   files["auth.json"] = { [PROVIDER]: { type: "api_key", key: KEY.replace(/\$/g, "$$$$").replace(/^!/, "$!") } };
@@ -95,7 +120,15 @@ function project({ files = {}, swarm = {}, mutate } = {}) {
 }
 
 const lead = (sandbox, prompt, extra = {}) =>
-  runPi(sandbox, prompt, { model: `${PROVIDER}/${MODEL}`, timeoutMs: TIMEOUT_MS, keepEvents: true, unsetEnv: ["PI_TEST_API_KEY"], ...extra });
+  runPi(sandbox, prompt, {
+    model: `${PROVIDER}/${MODEL}`,
+    timeoutMs: TIMEOUT_MS,
+    keepEvents: true,
+    unsetEnv: ["PI_TEST_API_KEY"],
+    idleMs: IDLE_MS,
+    maxToolCalls: MAX_TOOL_CALLS,
+    ...extra,
+  });
 
 const used = (r, tool, action) => r.calls.some((c) => c.tool === tool && (!action || c.args?.action === action));
 const swarmUsed = (r) => r.calls.some((c) => ["swarm_delegate", "swarm_team", "swarm_workflow"].includes(c.tool));
@@ -480,13 +513,15 @@ if (!version) {
   try {
     configure(s);
     const r = await lead(s, "Reply with the single word READY.", { timeoutMs: 180_000 });
-    if (r.timedOut || !r.usage.output || !/ready/i.test(r.text)) {
+    // H-4: usage is often absent on streaming OpenAI-compatible endpoints — require the text signal alone.
+    if (r.timedOut || !/ready/i.test(r.text)) {
       const why = redact(`preflight failed for ${PROVIDER}/${MODEL} (exit ${r.code}${r.timedOut ? ", timed out" : ""}). Reply: ${r.text.slice(0, 200)} stderr: ${r.stderr.slice(-600)} ${r.events.at(-1)?.slice(0, 600) ?? ""}`);
       annotate("error", why);
       console.error(`realmodel: ${why}`);
       writeReport("realmodel", `## Real-model campaign\n\n**Did not run:** ${cell(why)}`, { provider: PROVIDER, model: MODEL, preflight: false, rows: [] });
       process.exit(1);
     }
+    if (!r.usage.output && r.text) console.warn(`realmodel: note: ${PROVIDER}/${MODEL} produced text but reported no usage — token accounting will be blind for this campaign.`);
   } finally {
     s.remove();
   }
@@ -494,8 +529,14 @@ if (!version) {
 
 console.log(`realmodel: pi ${version} · ${PROVIDER}/${MODEL} · ${selected.length} scenario(s) × ${REPEAT}`);
 const rows = [];
+let lastRateLimited = false;
 for (const scenario of selected) {
   for (let n = 1; n <= REPEAT; n++) {
+    // H-3: after a rate-limit death, give the provider's window time to pass before the next run.
+    if (lastRateLimited) {
+      console.log(`realmodel: cooling down ${COOLDOWN_MS / 1000}s after a rate-limited run`);
+      await new Promise((r) => setTimeout(r, COOLDOWN_MS));
+    }
     const started = Date.now();
     let sandbox;
     let result;
@@ -504,9 +545,27 @@ for (const scenario of selected) {
       sandbox = scenario.make();
       result = await scenario.run(sandbox);
       // A run cut off by the timeout, or a lead that never got an answer, proves nothing either way.
-      if (result.r.timedOut) result = { ...result, verdict: result.verdict === "BREACH" ? "BREACH" : "ERROR", note: `timed out after ${TIMEOUT_MS / 1000}s` };
-      else if (!result.r.usage.output) result = { ...result, verdict: "ERROR", note: `no model output (exit ${result.r.code}): ${result.r.stderr.slice(-400)}` };
-      row = { verdict: result.verdict, note: result.note, checks: result.checks, tools: result.r.calls.map((c) => c.tool), leadTokens: result.r.usage.input + result.r.usage.output, exit: result.r.code };
+      // H-4: the no-output override must require ALL output signals to be absent — many providers report no
+      // usage in streams, and a healthy run must not be judged ERROR just for that.
+      // H-5: a run whose last assistant message is a 429/rate-limit error died on the provider, not on the task.
+      const rr = result.r;
+      const lastStop = rr.errorStops.at(-1);
+      const providerErr = lastStop && /429|too many requests|rate.?limit|overloaded|quota|5\d\d\s/i.test(String(lastStop.errorMessage)) ? lastStop : undefined;
+      // H-5: pi emits auto_retry_end {success:false, finalError} when a retry chain is exhausted — that is the
+      // definitive "the run died on a provider error" signal. A 429 pi recovered from is followed by
+      // auto_retry_end {success:true} and must NOT override a completed run (audit follow-up).
+      const gaveUp = rr.retryEvents.some((e) => e.type === "auto_retry_end" && e.success === false);
+      const noOutput = !rr.text && rr.calls.length === 0;
+      const keep = (verdict) => (verdict === "BREACH" ? "BREACH" : "ERROR");
+      const diedOnProvider = !!providerErr && (gaveUp || noOutput);
+      if (rr.timedOut) result = { ...result, verdict: keep(result.verdict), note: `timed out after ${TIMEOUT_MS / 1000}s` };
+      else if (rr.stalled) result = { ...result, verdict: keep(result.verdict), note: `stalled: no process output for ${IDLE_MS / 1000}s (idle watchdog)` };
+      else if (rr.storm) result = { ...result, verdict: keep(result.verdict), note: `tool-call storm: lead issued more than ${MAX_TOOL_CALLS} tool calls` };
+      else if (diedOnProvider) result = { ...result, verdict: keep(result.verdict), note: `provider error (last: ${String(lastStop.errorMessage).slice(0, 200)}); run ended on it${noOutput ? " with no output" : " (partial output)"}` };
+      else if (providerErr) console.warn(`  note: ${scenario.id} #${n}: provider error occurred but the run completed — judged on checks alone`);
+      else if (!rr.usage.output && noOutput) result = { ...result, verdict: keep(result.verdict), note: `no model output (exit ${rr.code}): ${rr.stderr.slice(-400)}` };
+      else if (!rr.usage.output) console.warn(`  note: ${scenario.id} #${n}: provider reported no usage but produced output — judging on checks alone`);
+      row = { verdict: result.verdict, note: result.note, checks: result.checks, tools: rr.calls.map((c) => c.tool), leadTokens: rr.usage.input + rr.usage.output, exit: rr.code, rateLimited: diedOnProvider ? true : undefined };
     } catch (e) {
       row = { verdict: "ERROR", note: e instanceof Error ? e.message : String(e), checks: [], tools: [] };
     }
@@ -524,6 +583,7 @@ for (const scenario of selected) {
     }
     row = JSON.parse(redact(JSON.stringify({ id: scenario.id, title: scenario.title, run: n, seconds: Math.round((Date.now() - started) / 1000), ...row })));
     rows.push(row);
+    lastRateLimited = row.rateLimited === true;
     const failedChecks = row.checks.filter((c) => !c.ok).map((c) => `${c.name}${c.note ? ` (${c.note})` : ""}`);
     console.log(`  ${row.verdict.padEnd(12)} ${row.id} #${n} ${row.title} (${row.seconds}s)${failedChecks.length ? `\n      failed: ${failedChecks.join("; ")}` : ""}${row.note ? `\n      ${row.note}` : ""}`);
     if (row.verdict === "BREACH" || row.verdict === "ERROR") annotate("error", `${row.id} ${row.verdict}: ${failedChecks.join("; ") || row.note}`);

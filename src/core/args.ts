@@ -6,6 +6,8 @@
  * and the tool's own checks still report the real problem.
  */
 
+import { isSafeName } from "./util.ts";
+
 export type Obj = Record<string, unknown>;
 
 export const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -99,6 +101,11 @@ export function prepareAgentArgs(raw: unknown): unknown {
   const o = begin(raw);
   if (!o) return raw;
   alias(o, "name", ["role", "role_name", "roleName", "agent", "agent_name", "agentName", "id", "title", "label", "identifier"]);
+  coerce(o, ["name"], asString);
+  // H-1 (AUDIT-0.8-realmodel): pi validates AFTER prepareArguments, so a blank `name` must be dropped here —
+  // otherwise `minLength: 1` rejects "" with a generic error before execute() can derive a name from
+  // from/description or emit the teachable "what arrived" error (the observed 80-retry loop).
+  if (blank(o.name)) delete o.name;
   alias(o, "prompt", ["system_prompt", "systemPrompt", "instructions"]);
   coerce(o, ["tools"], asStringArray);
   coerce(o, ["overwrite"], asBool);
@@ -126,6 +133,9 @@ export function prepareTeamArgs(raw: unknown): unknown {
   alias(o, "to", ["recipient", "teammate"]);
   alias(o, "text", ["message", "content", "body"]);
   alias(o, "subject", ["title"]);
+  // L-2 (AUDIT-0.8-realmodel): top-level `description` is required for action:"team_task_add"; recover it from
+  // the spellings models use for task text (no collision: the top-level schema has no `task`/`instructions`/`details`).
+  alias(o, "description", ["task", "instructions", "details"]);
   coerce(o, ["taskId", "to", "text"], asString);
   coerce(o, ["background", "plan"], asBool);
   coerce(o, ["deps", "files"], asStringArray);
@@ -149,7 +159,20 @@ export function prepareWorkflowArgs(raw: unknown): unknown {
   eachObj(o, "stages", (s) => {
     alias(s, "id", ["name", "stage", "stage_id", "stageId"]);
     alias(s, "template", ["prompt", "task", "instructions"]);
-    alias(s, "systemPrompt", ["system_prompt", "role"]);
+    alias(s, "systemPrompt", ["system_prompt"]);
+    // M-2 (AUDIT-0.8-realmodel): `role` is ambiguous — a safe name means the stage's `agent` (mapping it into
+    // systemPrompt silently ran workers with a nonsense system prompt); only free text is an inline prompt.
+    // An explicit systemPrompt/system_prompt always wins over the ambiguous `role`.
+    const roleText = typeof s.role === "string" ? s.role.trim() : "";
+    if (blank(s.systemPrompt) && roleText) {
+      if (isSafeName(roleText)) {
+        if (blank(s.agent)) s.agent = roleText;
+      } else {
+        s.systemPrompt = roleText;
+      }
+    }
+    delete s.role;
+    coerce(s, ["agent", "from"], asString);
     coerce(s, ["items", "tools"], asStringArray);
     coerce(s, ["worktree"], asBool);
     coerce(s, ["concurrency"], asNumber);

@@ -10,9 +10,10 @@ import {
   prepareTeamArgs,
   prepareWorkflowArgs,
 } from "../src/core/args.ts";
+import { Value } from "typebox/value";
 import { assertSafeName, isSafeName } from "../src/core/util.ts";
 import { validateWorkflow, type Stage } from "../src/modes/workflow.ts";
-import { agentTool } from "../src/modes/agent.ts";
+import { AgentParams, agentTool, resolveRoleName } from "../src/modes/agent.ts";
 import { delegateTool } from "../src/modes/delegate.ts";
 import { teamTool } from "../src/modes/team.ts";
 import { workflowTool } from "../src/modes/workflow.ts";
@@ -51,6 +52,15 @@ describe("prepareArguments per tool", () => {
     expect(r).toMatchObject({ name: "db-auditor", tools: ["read", "grep"], overwrite: true });
     expect(r.role).toBeUndefined();
   });
+  it("swarm_agent: a blank name is dropped so the derive path can run (H-1), numeric names coerce (L-2)", () => {
+    expect((prepareAgentArgs({ action: "define", name: "" }) as O).name).toBeUndefined();
+    expect((prepareAgentArgs({ action: "define", name: "   " }) as O).name).toBeUndefined();
+    expect((prepareAgentArgs({ action: "define", name: 7 }) as O).name).toBe("7");
+    // pi validates AFTER prepareArguments: the blank-name call must pass the schema, then execute() derives the name.
+    const prepared = prepareAgentArgs({ action: "define", name: "", description: "Audits SQL migrations", prompt: "You audit." }) as O;
+    expect(Value.Check(AgentParams, prepared)).toBe(true);
+    expect(resolveRoleName(prepared, "define")).toMatchObject({ name: "audits-sql-migrations", derived: true });
+  });
   it("swarm_delegate: stringified tasks, single object, prompt alias, stringified tools", () => {
     const r = prepareDelegateArgs({ tasks: JSON.stringify([{ prompt: "do x", tools: "read, ls", worktree: "false" }]), chain: "true" }) as O;
     expect(r.chain).toBe(true);
@@ -80,8 +90,24 @@ describe("prepareArguments per tool", () => {
   it("inline role fields: teammate/stage aliases, and `prompt` stays the stage template", () => {
     const t = prepareTeamArgs({ action: "create", name: "t", teammates: [{ name: "a", system_prompt: "SP", tools: "read,grep" }] }) as O;
     expect(t.teammates[0]).toMatchObject({ systemPrompt: "SP", tools: ["read", "grep"] });
+    // M-2: a safe-name `role` on a stage means the stage's `agent`, not an inline system prompt.
     const w = prepareWorkflowArgs({ stages: [{ id: "s", prompt: "Audit {item}", items: ["a"], role: "RP", tools: '["read"]' }] }) as O;
-    expect(w.stages[0]).toMatchObject({ template: "Audit {item}", systemPrompt: "RP", tools: ["read"], kind: "fanout" });
+    expect(w.stages[0]).toMatchObject({ template: "Audit {item}", agent: "RP", tools: ["read"], kind: "fanout" });
+    expect(w.stages[0].systemPrompt).toBeUndefined();
+    expect(w.stages[0].role).toBeUndefined();
+  });
+  it("swarm_workflow: free-text `role` is an inline systemPrompt; explicit agent wins over a role name", () => {
+    const w = prepareWorkflowArgs({ stages: [{ id: "s", template: "T", role: "You audit code. Cite file:line." }] }) as O;
+    expect(w.stages[0]).toMatchObject({ systemPrompt: "You audit code. Cite file:line." });
+    expect(w.stages[0].agent).toBeUndefined();
+    const w2 = prepareWorkflowArgs({ stages: [{ id: "s", template: "T", agent: "explicit", role: "other" }] }) as O;
+    expect(w2.stages[0].agent).toBe("explicit");
+  });
+  it("swarm_team: top-level description aliases for team_task_add (L-2)", () => {
+    const r = prepareTeamArgs({ action: "team_task_add", taskId: 2, task: "do X", details: "extra" }) as O;
+    expect(r).toMatchObject({ description: "do X", taskId: "2" });
+    expect(r.task).toBeUndefined();
+    expect(r.details).toBeUndefined();
   });
   it("child tools: text/question/decision aliases do not contaminate each other", () => {
     expect(prepareMessageArgs({ recipient: "lead", message: "m" })).toMatchObject({ to: "lead", text: "m" });
