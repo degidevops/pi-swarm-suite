@@ -24,6 +24,8 @@ export interface MonitorConfig {
   slowPhaseFactor: number;
   /** Hard wall-clock cap per worker in seconds. 0 = no cap. */
   maxWorkerSec: number;
+  /** Consecutive identical tool errors before the worker is flagged as looping and killed. 0 disables. */
+  maxRepeats: number;
   /** Ask responsive RPC workers for `get_state` when they go quiet, to tell "hung" from "just slow". */
   probe: boolean;
   /** Send an automatic status nudge (steer) to a quiet RPC worker that is idle between calls. Best effort. */
@@ -37,6 +39,7 @@ export const DEFAULT_MONITOR: MonitorConfig = {
   idleKillSec: 300,
   slowPhaseFactor: 3,
   maxWorkerSec: 0,
+  maxRepeats: 4,
   probe: true,
   nudge: false,
   tickMs: 5000,
@@ -64,6 +67,8 @@ export interface ActivitySnapshot {
   totalMs: number;
   toolCalls: number;
   retry?: { attempt: number; maxAttempts: number; error?: string };
+  /** Consecutive identical tool errors seen recently (H-2 loop guard); undefined when clean. */
+  toolError?: { tool: string; count: number; text: string };
 }
 
 export class ActivityTracker {
@@ -74,6 +79,11 @@ export class ActivityTracker {
   toolCalls = 0;
   lastEventType?: string;
   retry?: { attempt: number; maxAttempts: number; error?: string };
+  /** H-2: consecutive identical tool errors (same tool, same first-200-chars error text). */
+  private errKey?: string;
+  private errCount = 0;
+  private errTool?: string;
+  private errText?: string;
   private pending = new Map<string, { name: string; startedAt: number }>();
 
   constructor(now = Date.now()) {
@@ -127,6 +137,7 @@ export class ActivityTracker {
         const id = str(ev.toolCallId);
         if (id) this.pending.delete(id);
         else this.pending.clear();
+        this.trackToolError(ev);
         this.phase = this.pending.size ? "tool" : "waiting";
         break;
       }
@@ -159,6 +170,33 @@ export class ActivityTracker {
     }
   }
 
+  /**
+   * H-2: count CONSECUTIVE identical tool errors (same tool, same error text prefix).
+   * A success — or any different error — resets the streak, so only a model stuck
+   * repeating one failing call builds up to `monitor.maxRepeats`.
+   */
+  private trackToolError(ev: Json): void {
+    const result = isObj(ev.result) ? ev.result : undefined;
+    const isError = ev.isError === true || result?.isError === true;
+    if (!isError) {
+      this.errKey = undefined;
+      this.errCount = 0;
+      this.errTool = undefined;
+      this.errText = undefined;
+      return;
+    }
+    const tool = str(ev.toolName) ?? "tool";
+    const text = toolErrorText(result).slice(0, 200);
+    const key = `${tool}\u0000${text}`;
+    if (key === this.errKey) this.errCount += 1;
+    else {
+      this.errKey = key;
+      this.errCount = 1;
+      this.errTool = tool;
+      this.errText = text;
+    }
+  }
+
   snapshot(now = Date.now()): ActivitySnapshot {
     let oldest: { name: string; startedAt: number } | undefined;
     for (const t of this.pending.values()) if (!oldest || t.startedAt < oldest.startedAt) oldest = t;
@@ -174,8 +212,22 @@ export class ActivityTracker {
       totalMs: Math.max(0, now - this.startedAt),
       toolCalls: this.toolCalls,
       retry: this.retry,
+      toolError: this.errCount >= 2 && this.errTool !== undefined
+        ? { tool: this.errTool, count: this.errCount, text: this.errText ?? "" }
+        : undefined,
     };
   }
+}
+
+/** Pull the first text chunk out of a tool result envelope ({ content: [{ type: "text", text }] }). */
+function toolErrorText(result: Json | undefined): string {
+  const content = result?.content;
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const c of content) {
+    if (isObj(c) && c.type === "text" && typeof c.text === "string") parts.push(c.text);
+  }
+  return parts.join(" ");
 }
 
 export interface Assessment {
@@ -225,6 +277,16 @@ export function assess(snap: ActivitySnapshot, cfg: MonitorConfig): Assessment {
 
   if (cfg.maxWorkerSec > 0 && snap.totalMs >= cfg.maxWorkerSec * 1000) {
     return { ...base, health: "stalled", overtime: true, reason: `exceeded max runtime ${formatDuration(cfg.maxWorkerSec * 1000)} (${describePhase(snap)})` };
+  }
+  // H-2: a model repeating one failing tool call is stuck, not slow — kill it early
+  // instead of letting it burn the whole wall-clock budget (AUDIT-0.8-realmodel).
+  if (cfg.maxRepeats > 0 && snap.toolError && snap.toolError.count >= cfg.maxRepeats) {
+    return {
+      ...base,
+      health: "stalled",
+      overtime: false,
+      reason: `repeated identical tool error ${snap.toolError.count}× on ${snap.toolError.tool}: ${snap.toolError.text.slice(0, 120)}`,
+    };
   }
   // A finished agent run is not stalled: it is about to exit or receive the next prompt.
   if (snap.phase === "idle") return { ...base, health: "active", overtime: false, reason: "" };

@@ -51,6 +51,35 @@ describe("ActivityTracker", () => {
     expect(t.events).toBe(0);
     expect(t.snapshot(T0 + 60_000).idleMs).toBe(60_000);
   });
+
+  it("counts consecutive identical tool errors (H-2) and resets on success", () => {
+    const t = new ActivityTracker(T0);
+    const err = (id: string, text: string, tool = "swarm_agent") =>
+      t.feed({ type: "tool_execution_end", toolCallId: id, toolName: tool, isError: true, result: { content: [{ type: "text", text }] } }, T0);
+    err("1", 'Invalid role name ""');
+    expect(t.snapshot(T0 + 1).toolError).toBeUndefined(); // single failure: not exposed yet
+    err("2", 'Invalid role name ""');
+    expect(t.snapshot(T0 + 2).toolError).toEqual({ tool: "swarm_agent", count: 2, text: 'Invalid role name ""' });
+    err("3", 'Invalid role name ""');
+    expect(t.snapshot(T0 + 3).toolError?.count).toBe(3);
+    // a success resets the streak
+    t.feed({ type: "tool_execution_end", toolCallId: "4", toolName: "swarm_agent", result: { content: [{ type: "text", text: "ok" }] } }, T0 + 4);
+    expect(t.snapshot(T0 + 5).toolError).toBeUndefined();
+  });
+
+  it("resets the error streak on a different tool or error text", () => {
+    const t = new ActivityTracker(T0);
+    const err = (id: string, text: string, tool = "swarm_agent") =>
+      t.feed({ type: "tool_execution_end", toolCallId: id, toolName: tool, isError: true, result: { content: [{ type: "text", text }] } }, T0);
+    err("1", "one");
+    err("2", "one");
+    err("3", "two"); // different text resets
+    expect(t.snapshot(T0 + 4).toolError).toBeUndefined();
+    err("4", "two");
+    expect(t.snapshot(T0 + 5).toolError?.count).toBe(2);
+    err("5", "two", "swarm_delegate"); // different tool resets
+    expect(t.snapshot(T0 + 6).toolError).toBeUndefined();
+  });
 });
 
 describe("assess", () => {
@@ -89,6 +118,26 @@ describe("assess", () => {
     const a = assess(t.snapshot(T0 + 100_000), cfg({ maxWorkerSec: 100 }));
     expect(a.health).toBe("stalled");
     expect(a.overtime).toBe(true);
+  });
+
+  it("flags a worker repeating one failing tool call as stalled (H-2)", () => {
+    const t = new ActivityTracker(T0);
+    const err = (id: string) =>
+      t.feed({ type: "tool_execution_end", toolCallId: id, toolName: "swarm_agent", isError: true, result: { content: [{ type: "text", text: "define requires prompt" }] } }, T0);
+    err("0");
+    err("1");
+    // chatty worker (no idle) — below the threshold the guard stays out of the way
+    expect(assess(t.snapshot(T0 + 100), cfg({ maxRepeats: 3 })).health).toBe("active");
+    err("2");
+    // the loop guard must fire even with no idle time
+    const a = assess(t.snapshot(T0 + 100), cfg({ maxRepeats: 3 }));
+    expect(a.health).toBe("stalled");
+    expect(a.overtime).toBe(false);
+    expect(a.reason).toMatch(/repeated identical tool error 3× on swarm_agent: define requires prompt/);
+    err("3");
+    expect(assess(t.snapshot(T0 + 200), cfg({ maxRepeats: 3 })).health).toBe("stalled");
+    // 0 disables the guard entirely
+    expect(assess(t.snapshot(T0 + 200), cfg({ maxRepeats: 0, idleWarnSec: 0, idleKillSec: 0 })).health).toBe("active");
   });
 
   it("describes probe results", () => {
@@ -204,6 +253,10 @@ describe("monitor/tmux config parsing", () => {
     const { config, warnings } = parseConfig({ monitor: { idleWarnSec: 30, idleKillSec: 120, probe: false, tickMs: 100 }, tmux: true });
     expect(warnings).toEqual([]);
     expect(config.monitor).toEqual({ idleWarnSec: 30, idleKillSec: 120, probe: false, tickMs: 100 });
+    const mr = parseConfig({ monitor: { maxRepeats: 6 } });
+    expect(mr.config.monitor?.maxRepeats).toBe(6);
+    const bad = parseConfig({ monitor: { maxRepeats: -1 } });
+    expect(bad.warnings.some((w) => w.includes("monitor.maxRepeats"))).toBe(true);
     expect(config.tmux).toEqual({ enabled: true });
   });
   it("reports bad values without throwing", () => {

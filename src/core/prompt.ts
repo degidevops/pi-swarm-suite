@@ -89,6 +89,8 @@ export function buildSwarmSection(competitors: readonly string[], customRolesOnl
     "- Agents never merge branches. After a team run, tell the user to review and run /swarm merge <team>.",
     "- For long runs prefer background:true and keep working; you are notified when the run settles.",
     "- Check /swarm cost before scaling up; a budget stops runs automatically and unfinished work stays resumable.",
+    "- If a swarm tool call fails, read the error — it names the keys that arrived and which are missing. Never repeat an identical failing call: after a few repeats the run is aborted automatically. Fix the arguments or switch to the inline role form.",
+    "- Roles for swarm_team teammates and swarm_workflow stages: `agent: \"<role-name>\"` (a defined role) or `systemPrompt: \"<prompt>\"` + `tools: [...]` (inline). The inline prompt field on a swarm_delegate task is `role`.",
     coexistenceParagraph(competitors),
   ]
     .filter((s) => s !== undefined)

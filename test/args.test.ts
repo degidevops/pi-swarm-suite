@@ -61,6 +61,13 @@ describe("prepareArguments per tool", () => {
     expect(Value.Check(AgentParams, prepared)).toBe(true);
     expect(resolveRoleName(prepared, "define")).toMatchObject({ name: "audits-sql-migrations", derived: true });
   });
+  it("swarm_agent: L-3 — derives a name from the prompt's first words when nothing else is there", () => {
+    const prepared = prepareAgentArgs({ action: "define", prompt: "You audit SQL migrations for unsafe patterns." }) as O;
+    expect(resolveRoleName(prepared, "define")).toMatchObject({ name: "you-audit-sql-migrations-for", derived: true });
+    // description still wins over the prompt fallback
+    const both = prepareAgentArgs({ action: "define", description: "Audits SQL migrations", prompt: "You audit." }) as O;
+    expect(resolveRoleName(both, "define")).toMatchObject({ name: "audits-sql-migrations", derived: true });
+  });
   it("swarm_delegate: stringified tasks, single object, prompt alias, stringified tools", () => {
     const r = prepareDelegateArgs({ tasks: JSON.stringify([{ prompt: "do x", tools: "read, ls", worktree: "false" }]), chain: "true" }) as O;
     expect(r.chain).toBe(true);

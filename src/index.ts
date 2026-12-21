@@ -17,6 +17,7 @@ import { workflowTool } from "./modes/workflow.ts";
 import { assertSafeName, formatTokens, formatUsd, truncate } from "./core/util.ts";
 import { DashboardComponent } from "./ui-dashboard.ts";
 import { buildSwarmSection, detectCompetitorTools, SWARM_TOOL_NAMES } from "./core/prompt.ts";
+import { ToolLoopGuard, withLoopGuard } from "./core/loopguard.ts";
 import { doctorReport } from "./core/doctor.ts";
 
 const WIDGET_KEY = "swarm-suite";
@@ -200,6 +201,7 @@ export default function swarmSuite(pi: ExtensionAPI): void {
     const customOnly = rt?.config.customRolesOnly ?? true;
     activeTools = [...tools];
     competitorTools = detectCompetitorTools(tools);
+    leadGuard.ok(); // a new user turn starts fresh; only consecutive failures within a run trip the breaker
     if (tools.some((t) => SWARM_TOOL_NAMES.has(t))) {
       event.systemPromptOptions.sections[SECTION_KEY] = buildSwarmSection(competitorTools, customOnly);
     } else {
@@ -218,10 +220,13 @@ export default function swarmSuite(pi: ExtensionAPI): void {
     }
   });
 
-  pi.registerTool(agentTool(getRt));
-  pi.registerTool(delegateTool(getRt));
-  pi.registerTool(teamTool(getRt));
-  pi.registerTool(workflowTool(getRt));
+  // H-2: one shared circuit breaker for the lead-side tools — N consecutive identical
+  // failures abort the run instead of letting a weak model retry forever (AUDIT-0.8-realmodel).
+  const leadGuard = new ToolLoopGuard();
+  pi.registerTool(withLoopGuard(agentTool(getRt), leadGuard));
+  pi.registerTool(withLoopGuard(delegateTool(getRt), leadGuard));
+  pi.registerTool(withLoopGuard(teamTool(getRt), leadGuard));
+  pi.registerTool(withLoopGuard(workflowTool(getRt), leadGuard));
 
   pi.registerCommand("swarm", {
     description: "Swarm suite: status | jobs | cost | doctor | agents | teams | tasks | log | steer | merge | stop",

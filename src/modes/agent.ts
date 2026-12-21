@@ -40,7 +40,12 @@ export function resolveRoleName(p: Record<string, unknown>, action: "define" | "
   if (name) return { name: assertSafeName(name, "role name"), derived: false };
   if (action === "define") {
     const from = pick(p.from);
-    const derived = slugifyName(`${from ? `${from}-` : ""}${pick(p.description)}`) || (from && isSafeName(from) ? `${from}-custom` : "");
+    // L-3: last resort — derive a safe name from the first words of the prompt itself.
+    const promptSlug = slugifyName((pick(p.prompt) ?? "").split(/\s+/).filter(Boolean).slice(0, 5).join(" "));
+    const derived =
+      slugifyName(`${from ? `${from}-` : ""}${pick(p.description)}`) ||
+      (from && isSafeName(from) ? `${from}-custom` : "") ||
+      promptSlug;
     if (derived) return { name: derived, derived: true };
   }
   const got = Object.keys(p).filter((k) => p[k] !== undefined);

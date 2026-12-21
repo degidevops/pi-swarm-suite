@@ -152,6 +152,11 @@ export function parseConfig(raw: unknown): { config: Partial<SwarmConfig>; warni
         if (typeof m.slowPhaseFactor === "number" && m.slowPhaseFactor >= 1) out.slowPhaseFactor = Math.min(m.slowPhaseFactor, 20);
         else warnings.push("monitor.slowPhaseFactor must be a number >= 1");
       }
+      if (m.maxRepeats !== undefined) {
+        // H-2: consecutive identical tool errors before a worker is killed (0 disables).
+        if (typeof m.maxRepeats === "number" && Number.isFinite(m.maxRepeats) && m.maxRepeats >= 0) out.maxRepeats = Math.floor(m.maxRepeats);
+        else warnings.push("monitor.maxRepeats must be a number >= 0 (0 disables)");
+      }
       if (m.tickMs !== undefined) {
         if (typeof m.tickMs === "number" && m.tickMs >= 20) out.tickMs = Math.floor(m.tickMs);
         else warnings.push("monitor.tickMs must be a number >= 20");

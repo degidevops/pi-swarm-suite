@@ -39,6 +39,7 @@ If other delegation tools are also installed (e.g. billion-context's `acp_delega
 4. Agents never merge. After a team run, tell the user to review branches and run `/swarm merge <team>`.
 5. Start small (2-4 workers). Check `/swarm cost` before scaling up. A budget stops the run automatically; unfinished tasks stay resumable.
 6. Do not let an author grade its own work: define a read-only reviewer role, or use the configured `reviewer` (auto-reviews each task's diff; FAIL triggers a retry with the findings).
+7. If a swarm tool call fails, read the error — it names the keys that arrived and which are missing — then fix the arguments. Never repeat an identical failing call: after a few repeats the run is aborted automatically (lead-side circuit breaker; workers are killed by the monitor at `monitor.maxRepeats`, default 4, 0 disables).
 
 ## /swarm commands
 - `/swarm status <team>` — team status + background jobs
