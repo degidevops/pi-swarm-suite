@@ -181,6 +181,22 @@ export function prepareWorkflowArgs(raw: unknown): unknown {
   });
   coerce(o, ["background"], asBool);
   coerce(o, ["runId"], asString);
+  // Recovery (R-DF-04): models put the fanout `items` at the top level instead of inside the stage.
+  // When exactly one stage lacks items, the intent is unambiguous — move them in; otherwise drop them.
+  if (Array.isArray(o.items) && Array.isArray(o.stages)) {
+    const missing = o.stages.filter((s: unknown) => {
+      if (!s || typeof s !== "object") return false;
+      const items = (s as { items?: unknown }).items;
+      return !(Array.isArray(items) && items.length > 0);
+    });
+    const only = missing.length === 1 ? missing[0] : undefined;
+    if (o.items.length && only && typeof only === "object") {
+      const stage = only as { items?: unknown[]; kind?: string };
+      stage.items = o.items;
+      stage.kind = "fanout";
+    }
+    delete o.items;
+  }
   return o;
 }
 

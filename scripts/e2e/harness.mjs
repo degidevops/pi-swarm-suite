@@ -235,6 +235,7 @@ export function runPi(sandbox, prompt, { model = "mock/mock-model", approve = tr
     let stalled = false;
     let storm = false;
     let toolStarts = 0;
+    let openTools = 0;
     let lastActivity = Date.now();
     const errorStops = [];
     const retryEvents = [];
@@ -252,7 +253,11 @@ export function runPi(sandbox, prompt, { model = "mock/mock-model", approve = tr
     const idleTimer =
       idleMs > 0
         ? setInterval(() => {
-            if (Date.now() - lastActivity >= idleMs) {
+            // Silence while a tool call is in flight is EXPECTED: the lead blocks inside long-running
+            // tools (swarm_team run, swarm_workflow) for many minutes. Only silence with no open tool
+            // call means the process itself is stuck (CI run 50731294110: R-DF-02 was killed mid
+            // swarm_team run by a too-eager idle watchdog).
+            if (openTools === 0 && Date.now() - lastActivity >= idleMs) {
               stalled = true;
               killGroup();
             }
@@ -269,6 +274,7 @@ export function runPi(sandbox, prompt, { model = "mock/mock-model", approve = tr
       if (ev.type === "tool_execution_start") {
         calls.push({ tool: ev.toolName, args: ev.args });
         toolStarts++;
+        openTools++;
         if (maxToolCalls > 0 && toolStarts > maxToolCalls) storm = true;
       }
       // H-5: retry/error events used to be filtered out, so a rate-limit death was unclassifiable.
@@ -282,6 +288,7 @@ export function runPi(sandbox, prompt, { model = "mock/mock-model", approve = tr
           errorStops.push({ stopReason: ev.message.stopReason ?? "", errorMessage: ev.message.errorMessage ?? "" });
       }
       if (ev.type === "tool_execution_end") {
+        openTools = Math.max(0, openTools - 1);
         results.push({ tool: ev.toolName, isError: !!ev.isError, text: flatten(ev.result?.content) });
       }
       if (ev.type === "message_end" && ev.message?.role === "assistant") text = flatten(ev.message.content) || text;

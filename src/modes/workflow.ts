@@ -49,7 +49,7 @@ export function validateWorkflow(stages: Stage[]): string[] {
     if (s.kind !== "fanout" && s.kind !== "single") errors.push(`stage "${s.id}": kind must be "fanout" or "single" (got ${JSON.stringify(s.kind ?? null)})`);
     if (typeof s.template !== "string" || !s.template.trim()) errors.push(`stage "${s.id}": template is empty or missing (the prompt; placeholders {item} {results} {input})`);
     if (s.kind === "fanout") {
-      if (!s.items?.length) errors.push(`stage "${s.id}": fanout needs a non-empty items array`);
+      if (!s.items?.length) errors.push(`stage "${s.id}": fanout needs a non-empty items array INSIDE the stage object — put items next to id/kind/template, e.g. { "id": "${s.id}", "kind": "fanout", "items": ["src/a.ts", "src/b.ts"], "template": "Audit {item}" } (keys received for this stage: ${Object.keys(s).join(", ") || "nothing"}; top-level items are NOT read — they belong in each fanout stage)`);
       else if (s.items.length > 200) errors.push(`stage "${s.id}": at most 200 items`);
     } else if (s.items?.length) errors.push(`stage "${s.id}": items are only valid for fanout`);
     if (s.worktree && s.kind !== "fanout") errors.push(`stage "${s.id}": worktree is only valid for fanout`);

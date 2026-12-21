@@ -103,6 +103,16 @@ describe("prepareArguments per tool", () => {
     expect(w.stages[0].systemPrompt).toBeUndefined();
     expect(w.stages[0].role).toBeUndefined();
   });
+  it("swarm_workflow: top-level items move into the only stage that lacks them (R-DF-04 recovery)", () => {
+    const r = prepareWorkflowArgs({ stages: [{ id: "audit", template: "Audit {item}" }], items: ["src/a.ts", "src/b.ts"] }) as O;
+    expect(r.stages[0]).toMatchObject({ id: "audit", items: ["src/a.ts", "src/b.ts"], kind: "fanout" });
+    expect(r.items).toBeUndefined();
+    // Ambiguous (two stages lack items): dropped, never guessed.
+    const amb = prepareWorkflowArgs({ stages: [{ id: "a", template: "A {item}" }, { id: "b", template: "B {item}" }], items: ["x"] }) as O;
+    expect(amb.stages[0].items).toBeUndefined();
+    expect(amb.stages[1].items).toBeUndefined();
+    expect(amb.items).toBeUndefined();
+  });
   it("swarm_workflow: free-text `role` is an inline systemPrompt; explicit agent wins over a role name", () => {
     const w = prepareWorkflowArgs({ stages: [{ id: "s", template: "T", role: "You audit code. Cite file:line." }] }) as O;
     expect(w.stages[0]).toMatchObject({ systemPrompt: "You audit code. Cite file:line." });
