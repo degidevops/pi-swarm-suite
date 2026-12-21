@@ -35,6 +35,24 @@ describe("Runtime: resident workers", () => {
     expect(rt.hasResident("t/ana")).toBe(false);
   }, 30_000);
 
+  it("recycles a resident after maxTasks turns and hands over recent output (N-2)", async () => {
+    const cwd = mkRepo();
+    const { rt, logFile } = mkRuntime(cwd, { resident: { maxTasks: 2, recycleOn: "tasks" } }, [dev]);
+    const turn = (label: string, task: string) => rt.run({ label, task, resident: "t/ana", cwd, agent: dev });
+    const [a, b] = await Promise.all([turn("t/ana#1", "one WHOAMI"), turn("t/ana#2", "two WHOAMI")]);
+    expect([a, b].every((r) => r.status === "ok")).toBe(true);
+    expect(num(a.output, "pid")).toBe(num(b.output, "pid")); // same process for the first maxTasks turns
+    expect(readInvocations(logFile)).toHaveLength(1);
+    const c = await turn("t/ana#3", "three WHOAMI");
+    expect(c.status).toBe("ok");
+    expect(num(c.output, "pid")).not.toBe(num(a.output, "pid")); // recycled: a fresh process
+    expect(readInvocations(logFile)).toHaveLength(2);
+    // The fake pi echoes the first line of the task: it is the handover block now.
+    expect(c.output).toContain("Handover from previous worker");
+    expect(num(c.output, "turn")).toBe(1); // the new process starts its own turn counter
+    await rt.closeResidents();
+  }, 30_000);
+
   it("replaces a resident that died, instead of failing every later task", async () => {
     const cwd = mkRepo();
     const { rt, logFile } = mkRuntime(cwd, {}, [dev]);

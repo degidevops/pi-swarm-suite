@@ -22,6 +22,7 @@ import {
 } from "./core/monitor.ts";
 import { WorkLog, newRunId, pruneOldRuns, safeFileName, statusFile, tailLog, workersDir } from "./core/worklog.ts";
 import { TmuxManager } from "./core/tmux.ts";
+import { type ResidentStats, emptyResidentStats, needsRecycle, buildHandover } from "./core/hygiene.ts";
 import * as fs from "node:fs";
 
 /** Tools the messaging extension adds inside team children; they must survive a `--tools` allowlist. */
@@ -307,6 +308,9 @@ export class Runtime {
   /** Live resident workers by key, and the per-key chain that serialises their turns. */
   private residents = new Map<string, ResidentWorker>();
   private residentChains = new Map<string, Promise<unknown>>();
+  /** N-2: resident hygiene — per-key stats for recycling decisions + recent outputs for handover. */
+  private residentStats = new Map<string, ResidentStats>();
+  private residentOutputs = new Map<string, string[]>();
 
   // F-5: one global semaphore so team + delegate + workflow together never exceed
   // maxConcurrency worker processes. Slots wrap the whole launch-and-reap window.
@@ -366,19 +370,47 @@ export class Runtime {
       keys.map(async (k) => {
         const w = this.residents.get(k);
         this.residents.delete(k);
+        this.residentStats.delete(k);
+        this.residentOutputs.delete(k);
         await w?.close().catch(() => undefined);
       }),
     );
   }
 
-  private async obtainResident(key: string, wopts: WorkerOptions, ctlDir: string): Promise<ResidentWorker> {
+  /**
+   * Get (or start) the resident worker for `key`. Returns the worker AND the task text to run:
+   * N-2 hygiene may recycle the worker here — when it does, the next task is prefixed with a
+   * bounded handover summary, and the caller must use the returned task (not opts.task).
+   */
+  private async obtainResident(key: string, wopts: WorkerOptions, ctlDir: string): Promise<{ w: ResidentWorker; task: string }> {
     const existing = this.residents.get(key);
-    if (existing && !existing.dead) return existing;
+    if (existing && !existing.dead) {
+      // N-2: check if this resident should be recycled.
+      const stats = this.residentStats.get(key);
+      if (stats && needsRecycle(stats, this.config.resident)) {
+        // Build handover from recent outputs and close the old worker.
+        const outputs = this.residentOutputs.get(key) ?? [];
+        const handover = buildHandover(outputs);
+        await existing.close().catch(() => undefined);
+        this.residents.delete(key);
+        // Reset stats for the new resident.
+        this.residentStats.set(key, emptyResidentStats());
+        this.residentOutputs.set(key, []);
+        // Prepend handover to the task so the new worker has context.
+        if (handover) wopts.task = handover + wopts.task;
+      } else {
+        return { w: existing, task: wopts.task };
+      }
+    }
     const ropts = { ...wopts, label: key, persistent: true, task: "", signal: undefined };
     const tw = this.tmux.enabled ? await TmuxWorker.start(ropts, { tmux: this.tmux, ctlDir, approve: this.projectTrusted }) : undefined;
     const w: ResidentWorker = tw ?? (await RpcWorker.start(ropts));
     this.residents.set(key, w);
-    return w;
+    if (!this.residentStats.has(key)) {
+      this.residentStats.set(key, emptyResidentStats());
+      this.residentOutputs.set(key, []);
+    }
+    return { w, task: wopts.task };
   }
 
   private async runOnce(opts: RunOptions): Promise<WorkerResult> {
@@ -506,7 +538,7 @@ export class Runtime {
       const ctlDir = path.join(workersDir(this.cwd), this.runId, `${safeFileName(opts.resident ?? opts.label)}.ctl`);
       if (opts.resident) {
         // Resident teammate: one long-lived pi; this call is one more task for it.
-        const w = await this.obtainResident(opts.resident, wopts, ctlDir);
+        const { w, task } = await this.obtainResident(opts.resident, wopts, ctlDir);
         info.tmuxWindow = w.window || undefined;
         info.steerable = true;
         this.live.set(opts.label, w);
@@ -514,7 +546,7 @@ export class Runtime {
         this.emitChange();
         if (opts.team) setPresence(opts.team.dir, opts.team.mate, "working");
         try {
-          res = await w.turn(opts.task, {
+          res = await w.turn(task, {
             label: opts.label,
             signal,
             onUsage: wopts.onUsage,
@@ -522,6 +554,16 @@ export class Runtime {
             onEvent: wopts.onEvent,
             onStderr: wopts.onStderr,
           });
+          // N-2: update resident stats after a successful turn.
+          const stats = this.residentStats.get(opts.resident) ?? emptyResidentStats();
+          stats.tasks++;
+          stats.tokens += res.usage.input + res.usage.output;
+          this.residentStats.set(opts.resident, stats);
+          // Keep the last 3 outputs for handover.
+          const outputs = this.residentOutputs.get(opts.resident) ?? [];
+          outputs.push(res.output);
+          if (outputs.length > 3) outputs.shift();
+          this.residentOutputs.set(opts.resident, outputs);
         } finally {
           this.live.delete(opts.label);
           if (opts.team) setPresence(opts.team.dir, opts.team.mate, w.dead ? null : "idle");

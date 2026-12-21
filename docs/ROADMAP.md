@@ -72,7 +72,7 @@ Based on real-model campaign evidence (CI runs 47979328632, 48718900362, 5072127
 **Result**: CI run 50737456275 (commit `1998499`): 9 PASS · 1 FAIL · 0 BREACH · 1 ERROR. Remaining R-DF-04 (ERROR, 900s timeout — model doesn't stop after workflow completes) and R-DF-05 (FAIL — model runs team in background without waiting) are model-behaviour limitations, not harness bugs.
 
 ## Open (v0.8+ candidates, roughly in order)
-1. ⬜ **Resident hygiene** (N-2) — `resident: { maxTasks, maxTokens, recycleOn }` with a handover summary instead of unbounded context; session per turn for `/swarm tail` (N-4).
+1. ✅ **Resident hygiene** (N-2) — `resident: { maxTasks, maxTokens, recycleOn }` in `swarm.json` (off by default): `src/core/hygiene.ts` (`needsRecycle` + `buildHandover`, unit-tested in `test/hygiene.test.ts`); `Runtime` tracks per-key task/token stats, recycles the worker when a threshold is hit, and prefixes the next task with a bounded handover summary (last 3 task outputs, ≤4000 chars). Remaining: session per turn for `/swarm tail` (N-4).
 2. ⬜ **Uniform guarantees across modes** (F-6) — `verify: { gates, reviewer, scope }` for delegate/workflow; workflow journal keys include repo state; `onFanoutFailure` policy.
 3. ⬜ **Worktree bootstrap** (F-7, N-5) — `worktreeSetup` link/copy/run, worktree root outside the repo, `cleanIgnored`.
 4. ⬜ **Sandbox** (I, sisa dari RT-09/RT-10/16) — env allowlist sudah ada (v0.8.0); yang masih kurang: tool ceiling per role, path jail for child tools, secret scan on diff, optional bwrap/firejail/docker with honest `doctor` reporting. Deteksi perubahan checkout user sudah ada; pencegahan penuh butuh sandbox.

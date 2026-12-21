@@ -18,6 +18,8 @@ export const DEFAULT_CONFIG: SwarmConfig = {
   // N-3: idle residents may be woken for mail at most maxPerMate times per run,
   // and never more often than cooldownSec seconds apart.
   wake: { maxPerMate: 6, cooldownSec: 30 },
+  // N-2: resident hygiene is OFF by default (no `resident` key = no thresholds = never recycle);
+  // users opt in via swarm.json, e.g. { "resident": { "maxTasks": 25, "maxTokens": 1000000, "recycleOn": "both" } }.
 };
 
 function parseBudget(raw: unknown, prefix: string, warnings: string[]): BudgetLimit | undefined {
@@ -85,6 +87,25 @@ export function parseConfig(raw: unknown): { config: Partial<SwarmConfig>; warni
       }
       if (out.maxPerMate !== undefined || out.cooldownSec !== undefined) config.wake = out;
     } else warnings.push("wake must be an object { maxPerMate?, cooldownSec? }");
+  }
+  if (r.resident !== undefined) {
+    if (typeof r.resident === "object" && r.resident !== null && !Array.isArray(r.resident)) {
+      const res = r.resident as Record<string, unknown>;
+      const out: { maxTasks?: number; maxTokens?: number; recycleOn?: "tasks" | "tokens" | "both" } = {};
+      if (res.maxTasks !== undefined) {
+        if (typeof res.maxTasks === "number" && res.maxTasks >= 0) out.maxTasks = Math.floor(res.maxTasks);
+        else warnings.push("resident.maxTasks must be a number >= 0");
+      }
+      if (res.maxTokens !== undefined) {
+        if (typeof res.maxTokens === "number" && res.maxTokens >= 0) out.maxTokens = Math.floor(res.maxTokens);
+        else warnings.push("resident.maxTokens must be a number >= 0");
+      }
+      if (res.recycleOn !== undefined) {
+        if (res.recycleOn === "tasks" || res.recycleOn === "tokens" || res.recycleOn === "both") out.recycleOn = res.recycleOn;
+        else warnings.push('resident.recycleOn must be "tasks", "tokens", or "both"');
+      }
+      if (out.maxTasks !== undefined || out.maxTokens !== undefined || out.recycleOn !== undefined) config.resident = out;
+    } else warnings.push("resident must be an object { maxTasks?, maxTokens?, recycleOn? }");
   }
   if (r.reviewPolicy !== undefined) {
     if (r.reviewPolicy === "strict" || r.reviewPolicy === "advisory") config.reviewPolicy = r.reviewPolicy;

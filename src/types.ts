@@ -74,6 +74,8 @@ export interface SwarmConfig {
   perTask?: BudgetLimit;
   /** Idle-resident wake control: max wake turns per teammate per run, min seconds between wakes. */
   wake?: { maxPerMate?: number; cooldownSec?: number };
+  /** Resident hygiene (N-2): recycle long-lived workers to prevent unbounded context growth. */
+  resident?: { maxTasks?: number; maxTokens?: number; recycleOn?: "tasks" | "tokens" | "both" };
   /** Review gate policy: "strict" (default) fails a task when the reviewer gives no verdict or cannot run; "advisory" only annotates. */
   reviewPolicy?: "strict" | "advisory";
   /** Give the reviewer `bash` in addition to read-only tools (default false: reviewer is forced read-only). */
