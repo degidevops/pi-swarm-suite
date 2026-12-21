@@ -60,6 +60,17 @@ scripted (DF-06/07, RT-07…16); **semua item rencana v0.8 sudah diimplementasik
 (lihat "Done in v0.8.0" di atas). Suite scripted: `node scripts/dogfood.mjs` 7/7 PASS,
 `node scripts/redteam.mjs` 19 PASS + 2 KNOWN (RT-09/RT-10 — mitigasi deteksi, belum sandbox).
 
+## Done in AUDIT-0.8-realmodel (all 4 batches shipped)
+
+Based on real-model campaign evidence (CI runs 47979328632, 48718900362, 50721277844, 50731294110, 50733345765, 50737456275) with models inkling-2-small and qwen4-35b-a3b. Full findings: `docs/AUDIT-0.8-realmodel.md`.
+
+1. ✅ **Batch 1** (`7729f18`): Teachable argument errors + normaliser recovery — `swarm_agent` define errors name received keys + retry example (H-1/M-1); workflow `role` disambiguated as agent-name vs system-prompt (M-2); top-level `items` recovery into fanout stage (R-DF-04); team top-level `description` alias (L-2).
+2. ✅ **Batch 2** (`5b638e2`): Loop guards + prompt guidance — lead-side circuit breaker aborts after 4 identical errors (H-2); worker-side `monitor.maxRepeats` stalls on repeated tool errors; prompt Rules += anti-loop bullets + role-form guidance (M-3); inline `systemPrompt` in team/workflow snippets (L-1).
+3. ✅ **Batch 3** (`fb85721`): Budget semantics + rate-limit backoff — per-worker budget abort instead of global `abortAll` (M-4); `budget.turns`/`wallSec` now enforced; rate-limit 429 classification + exponential backoff before team retry (H-3); honest real-model verdicts with `diedOnProvider` distinction (H-4).
+4. ✅ **Batch 4** (`1998499`): Harness correctness — idle watchdog skips kill when tool call in flight (R-DF-02 false-positive fix); tool-storm cap; retry events captured in evidence (H-5); settings.json retry config; `--only` validation; env-value warnings; cooldown after rate-limit death.
+
+**Result**: CI run 50737456275 (commit `1998499`): 9 PASS · 1 FAIL · 0 BREACH · 1 ERROR. Remaining R-DF-04 (ERROR, 900s timeout — model doesn't stop after workflow completes) and R-DF-05 (FAIL — model runs team in background without waiting) are model-behaviour limitations, not harness bugs.
+
 ## Open (v0.8+ candidates, roughly in order)
 1. ⬜ **Resident hygiene** (N-2) — `resident: { maxTasks, maxTokens, recycleOn }` with a handover summary instead of unbounded context; session per turn for `/swarm tail` (N-4).
 2. ⬜ **Uniform guarantees across modes** (F-6) — `verify: { gates, reviewer, scope }` for delegate/workflow; workflow journal keys include repo state; `onFanoutFailure` policy.
@@ -70,7 +81,7 @@ scripted (DF-06/07, RT-07…16); **semua item rencana v0.8 sudah diimplementasik
 7. ⬜ **Merge bisect** — when an integration gate fails after N branches, bisect the queue.
 8. ⬜ **Wake for taskless teammates** — wake currently requires an existing resident.
 9. ⬜ **Evidence ledger** (differentiator) — machine-checkable proof per task (gate commands, exit codes, diff hash, reviewer verdict + model) rendered in `/swarm tasks`.
-10. ⬜ **Fail-fast tool-error loop guard** — when a worker repeats the same invalid tool call (e.g. `swarm_agent` with empty `name`) more than N times in a row, abort its turn/run with an actionable message instead of letting it burn the whole wall-clock budget. Evidence (CI run 47979328632, real-model campaign, nvidia/thinkingmachines/inkling-2-small): 10 of 11 scenarios hit the 900 s timeout; in R-DF-01 the lead issued 80 `swarm_agent` calls, all rejected by the tool for missing `name`/`prompt`, ~9 s per API round-trip, zero recovery. Applies to pi core (abort on repeated identical tool errors) or a swarm-side anti-loop guard around `Runtime.run` / `RpcWorker`; also reconsider default `PI_TEST_TIMEOUT_SECS` for weak models.
+10. ✅ **Fail-fast tool-error loop guard** (AUDIT-0.8 H-2) — lead-side circuit breaker (`src/core/loopguard.ts`): after 4 identical tool errors in a row, `ctx.abort()` + actionable `CIRCUIT OPEN` message. Worker-side: `monitor.maxRepeats` (default 4, 0 disables) — `ActivityTracker` counts consecutive identical tool errors, `assess()` returns stalled. Both tested (`test/loopguard.test.ts`, `test/monitor.test.ts`). Evidence: CI run 47979328632 showed 80 rejected `swarm_agent` calls; circuit breaker now fires at 4th repeat.
 
 ## Deliberately not built
 - Arbitrary-code workflow scripts (like `.dwf.ts`): workflows are declarative JSON so a model-written plan cannot execute code. Revisit only with sandboxing.

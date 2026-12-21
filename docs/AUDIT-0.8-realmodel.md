@@ -76,7 +76,9 @@ Top-level `description` (`src/modes/team.ts:82`, required for `action:"team_task
 
 ## FIX PLAN
 
-> **Status (2026-12-21): all four batches shipped.** Batch 1+4 → `7729f18`; Batch 2 → `5b638e2`; Batch 3 → the commit carrying this line. `npm run check` 258/258 green after each; smoke-loaded in real pi (`scripts/diagnose-prompt.mjs`). L-5/L-6 remain backlog.
+> **Status (2026-12-21): all four batches shipped.** Batch 1+4 → `7729f18`; Batch 2 → `5b638e2`; Batch 3 → `fb85721`; harness fix → `1998499`. `npm run check` 259/259 green after each; smoke-loaded in real pi (`scripts/diagnose-prompt.mjs`). L-5/L-6 remain backlog.
+>
+> **Final CI result (run 50737456275, commit `1998499`, model qwen/qwen4-35b-a3b):** 9 PASS · 1 FAIL · 0 BREACH · 1 ERROR. R-DF-04 (ERROR, 900s timeout — model doesn't stop after workflow completes) and R-DF-05 (FAIL — model runs team in background without waiting) are model-behaviour limitations, not harness bugs. All guard/budget/backoff fixes verified working.
 
 **Batch 1 — Argument normaliser + teachable errors (pure functions, no runtime behaviour change).**
 H-1 (drop blank `name` in `prepareAgentArgs` + pipeline test), M-1 (received keys + example on the two `define` errors), M-2 (workflow `role`→`agent` when safe-name, update `test/args.test.ts:88-94`), L-2 (top-level `description` alias + `asString` on `name`/stage `agent`/`from` + tests).
