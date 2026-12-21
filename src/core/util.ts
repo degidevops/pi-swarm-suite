@@ -77,3 +77,14 @@ export function firstLine(s: string, max = 80): string {
 export function renderTemplate(template: string, vars: Record<string, string>): string {
   return template.replace(/\{(\w+)\}/g, (m, key: string) => (Object.hasOwn(vars, key) ? (vars[key] as string) : m));
 }
+
+/** H-3: does this failure look like a provider rate limit / overload worth backing off from? */
+const RATE_LIMIT_RE = /429|rate.?limit|too many requests|overloaded|quota/i;
+export function isRateLimitError(error: string | undefined): boolean {
+  return !!error && RATE_LIMIT_RE.test(error);
+}
+
+/** H-3: exponential cooldown before retrying a rate-limited attempt: 10s, 20s, 40s, then capped at 60s. */
+export function backoffSecFor(attempt: number, baseSec = 5, maxSec = 60): number {
+  return Math.min(2 ** Math.max(1, Math.floor(attempt)) * baseSec, maxSec);
+}

@@ -19,7 +19,7 @@ const taskPathsSince = (cwd: string, base: string) => changedPathsSince(cwd, bas
 // isClean is intentionally not imported anymore: mergeTeam ignores swarm-owned dirt via dirtyPaths (DF-07).
 import { formatOutcomes, runMergeQueue, type QueueOutcome } from "../core/merge-queue.ts";
 import { appendTranscript, readTranscript, transcriptDir } from "../core/transcript.ts";
-import { assertSafeName, formatTokens, formatUsd, sleep, truncate } from "../core/util.ts";
+import { assertSafeName, backoffSecFor, formatTokens, formatUsd, isRateLimitError, sleep, truncate } from "../core/util.ts";
 import { readTeamRunning, writeTeamRunning, removeTeamRunning } from "../core/attach.ts";
 import { prepareTeamArgs } from "../core/args.ts";
 import { renderCallFor, renderResultText } from "../ui.ts";
@@ -455,6 +455,13 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
             ts: Date.now(), type: "attempt", taskId: task.id, mate: mate.name, attempt, error: lastError,
           });
           appendLog(log, "attempt_failed", { task: task.id, attempt, why: "worker", error: lastError });
+          // H-3: a rate-limit death is retried after an exponential cooldown, not immediately —
+          // an instant retry just hits the same provider window again.
+          if (isRateLimitError(lastError) && attempt < cfg.maxAttempts) {
+            const waitSec = backoffSecFor(attempt);
+            appendLog(log, "attempt_failed", { task: task.id, attempt, why: "rate-limit-backoff", backoffSec: waitSec });
+            await sleep(waitSec * 1000, signal);
+          }
           continue;
         }
         appendTranscript(rt.cwd, team.name, {

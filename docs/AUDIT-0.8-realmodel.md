@@ -76,6 +76,8 @@ Top-level `description` (`src/modes/team.ts:82`, required for `action:"team_task
 
 ## FIX PLAN
 
+> **Status (2026-12-21): all four batches shipped.** Batch 1+4 → `7729f18`; Batch 2 → `5b638e2`; Batch 3 → the commit carrying this line. `npm run check` 258/258 green after each; smoke-loaded in real pi (`scripts/diagnose-prompt.mjs`). L-5/L-6 remain backlog.
+
 **Batch 1 — Argument normaliser + teachable errors (pure functions, no runtime behaviour change).**
 H-1 (drop blank `name` in `prepareAgentArgs` + pipeline test), M-1 (received keys + example on the two `define` errors), M-2 (workflow `role`→`agent` when safe-name, update `test/args.test.ts:88-94`), L-2 (top-level `description` alias + `asString` on `name`/stage `agent`/`from` + tests).
 Files: `src/core/args.ts`, `src/modes/agent.ts`, `test/args.test.ts`, `test/custom-roles-only.test.ts`.

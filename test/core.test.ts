@@ -9,7 +9,7 @@ import { Ledger } from "../src/core/ledger.ts";
 import { runPool } from "../src/core/pool.ts";
 import { parseConfig } from "../src/core/config.ts";
 import { readMessage } from "../src/core/worker.ts";
-import { assertSafeName, renderTemplate, truncate } from "../src/core/util.ts";
+import { assertSafeName, backoffSecFor, isRateLimitError, renderTemplate, truncate } from "../src/core/util.ts";
 import { runGates } from "../src/core/gates.ts";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "swarm-test-"));
@@ -25,6 +25,21 @@ describe("util", () => {
   });
   it("truncate marks cut", () => {
     expect(truncate("abcdef", 3)).toContain("truncated 3 chars");
+  });
+  it("H-3: classifies rate-limit failures and computes an exponential cooldown", () => {
+    expect(isRateLimitError('{"status":429,"title":"Too Many Requests"}')).toBe(true);
+    expect(isRateLimitError("HTTP 429 from provider")).toBe(true);
+    expect(isRateLimitError("rate limit exceeded")).toBe(true);
+    expect(isRateLimitError("Overloaded".toLowerCase())).toBe(true);
+    expect(isRateLimitError("quota exhausted")).toBe(true);
+    expect(isRateLimitError("worker failed")).toBe(false);
+    expect(isRateLimitError(undefined)).toBe(false);
+    expect(backoffSecFor(1)).toBe(10);
+    expect(backoffSecFor(2)).toBe(20);
+    expect(backoffSecFor(3)).toBe(40);
+    expect(backoffSecFor(4)).toBe(60);
+    expect(backoffSecFor(99)).toBe(60);
+    expect(backoffSecFor(0)).toBe(10);
   });
 });
 
@@ -146,6 +161,19 @@ describe("Ledger", () => {
     expect(l.snapshotByAgent()).toEqual({});
     expect(l.snapshot().cost).toBe(0);
   });
+
+  it("M-4: enforces budget.turns (no longer dead config)", () => {
+    const l = new Ledger({ budget: { turns: 3 } });
+    l.add({ turns: 2 });
+    expect(l.exceeded()).toBe(false);
+    l.add({ turns: 1 });
+    expect(l.exceeded()).toBe(true);
+    expect(l.blockReason()).toContain("turn budget exceeded");
+    expect(l.blockReason()).toContain("3 of 3 turns");
+    const none = new Ledger();
+    none.add({ turns: 10_000 });
+    expect(none.exceeded()).toBe(false);
+  });
 });
 
 describe("runPool", () => {
@@ -186,6 +214,14 @@ describe("parseConfig", () => {
   });
   it("rejects non-objects", () => {
     expect(parseConfig(42).warnings).toHaveLength(1);
+  });
+  it("M-4: keeps budget.turns and budget.wallSec (run-level budget is the full BudgetLimit)", () => {
+    const { config, warnings } = parseConfig({ budget: { usd: 1, tokens: 1000, turns: 50, wallSec: 900 } });
+    expect(warnings).toHaveLength(0);
+    expect(config.budget).toEqual({ usd: 1, tokens: 1000, turns: 50, wallSec: 900 });
+    const bad = parseConfig({ budget: { turns: -1, wallSec: "x" } });
+    expect(bad.warnings).toHaveLength(2);
+    expect(bad.config.budget).toBeUndefined();
   });
   it("parses preHooks and postHooks as arrays of non-empty strings", () => {
     const { config, warnings } = parseConfig({ preHooks: ["npm run lint"], postHooks: ["echo done"] });

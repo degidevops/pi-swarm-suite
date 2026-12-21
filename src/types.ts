@@ -67,8 +67,9 @@ export interface SwarmConfig {
   maxConcurrency: number;
   /** Stop launching/abort workers once total cost reaches this many USD. Alias of budget.usd. */
   budgetUsd?: number;
-  /** Run-level budget, persisted across sessions in .pi/swarm/ledger.jsonl. Checked before every worker launch. */
-  budget?: Pick<BudgetLimit, "usd" | "tokens">;
+  /** Run-level budget, persisted across sessions in .pi/swarm/ledger.jsonl. Checked before every worker launch.
+   * turns/wallSec are enforced too: turns via the ledger, wallSec blocks new launches once elapsed. */
+  budget?: BudgetLimit;
   /** Per-team-task budget; exceeding it fails the task (not the whole run). */
   perTask?: BudgetLimit;
   /** Idle-resident wake control: max wake turns per teammate per run, min seconds between wakes. */

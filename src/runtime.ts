@@ -59,7 +59,7 @@ export interface WorkerInfo {
   probe?: ProbeResult;
   /** Why the worker was killed (watchdog or user), if it was. */
   stalledReason?: string;
-  killedBy?: "watchdog" | "user";
+  killedBy?: "watchdog" | "user" | "budget";
 }
 
 export interface RunOptions {
@@ -133,8 +133,12 @@ export class Runtime {
   private statusTimer: ReturnType<typeof setTimeout> | undefined;
   /** Identifies this runtime's log directory: .pi/swarm/workers/<runId>/ */
   readonly runId = newRunId();
+  /** When this runtime started — the reference point for the run-level budget.wallSec. */
+  readonly startedAt = Date.now();
   readonly tmux: TmuxManager;
   private prunedLogs = false;
+  /** M-4: the budget alert fires once, not once per worker. */
+  private budgetAlerted = false;
 
   constructor(
     public readonly cwd: string,
@@ -387,7 +391,20 @@ export class Runtime {
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 },
         exitCode: null,
         cwd,
-        error: `${this.ledger.blockReason() ?? "budget exceeded"}; raise the budget in swarm.json or run /swarm reset-cost`,
+        error: `${this.ledger.blockReason() ?? "budget exceeded"}; raise the budget in swarm.json or run /swarm reset-cost — parked team tasks resume once you do`,
+      };
+    }
+    // M-4: run-level wall clock (budget.wallSec) — blocks new launches once the runtime has lived long enough.
+    const wallSec = this.config.budget?.wallSec;
+    if (wallSec !== undefined && Date.now() - this.startedAt >= wallSec * 1000) {
+      return {
+        label: opts.label,
+        status: "failed",
+        output: "",
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 },
+        exitCode: null,
+        cwd,
+        error: `run wall-time budget reached: ${formatDuration(Date.now() - this.startedAt)} of ${formatDuration(wallSec * 1000)}; raise budget.wallSec in swarm.json or run /swarm reset-cost`,
       };
     }
     const empty = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 } as const;
@@ -444,8 +461,20 @@ export class Runtime {
       env: opts.team ? { [TEAM_DIR_ENV]: opts.team.dir, [MATE_ENV]: opts.team.mate } : undefined,
       envFilter: this.config.workerEnv, // RT-16: workers inherit only the allowlisted env
       onUsage: (d: Partial<Usage>) => {
-        this.ledger.add(d);
-        if (this.ledger.exceeded()) this.abortAll("budget");
+        this.ledger.add(d, { label: opts.label, model });
+        // M-4: one worker crossing the budget stops IT — cleanly, as a resumable abort — never the
+        // whole runtime. The launch pre-check above is the global stop for new work.
+        if (this.ledger.exceeded() && !info.killedBy) {
+          const reason = this.ledger.blockReason() ?? "budget exceeded";
+          info.killedBy = "budget";
+          info.stalledReason = reason;
+          log.note(`✖ ${reason} — stopping this worker; new launches are blocked`);
+          if (!this.budgetAlerted) {
+            this.budgetAlerted = true;
+            this.alert("stalled", opts.label, `${reason}; stopping ${opts.label}. Other running workers end at their next usage event; parked team tasks resume once you raise the budget or run /swarm reset-cost.`);
+          }
+          ctl.abort();
+        }
         this.emitChange();
       },
       onProgress: (line: string) => {
@@ -527,7 +556,11 @@ export class Runtime {
       }
       // A worker we killed (stall watchdog or /swarm kill) is a FAILURE, not an abort: team mode retries
       // failures with the reason injected, while an abort just parks the task as pending.
-      if (info.killedBy && res.status === "aborted") {
+      if (info.killedBy === "budget" && res.status === "aborted") {
+        // M-4: a budget stop stays an ABORT so team mode parks the task as pending — resumable once
+        // the budget is raised — while the reason rides along for the lead/user.
+        res = { ...res, error: res.error ?? `budget: ${info.stalledReason ?? "exceeded"}` };
+      } else if (info.killedBy && res.status === "aborted") {
         res = { ...res, status: "failed", error: `${info.killedBy === "watchdog" ? "stalled" : "killed"}: ${info.stalledReason ?? "no reason"}` };
       }
       info.status = res.status;

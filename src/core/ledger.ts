@@ -18,12 +18,14 @@ export class Ledger {
   readonly budgetUsd?: number;
   /** Total-token budget (input + output). */
   readonly budgetTokens?: number;
+  /** Total-turn budget (M-4: budget.turns is enforced, not dead config). */
+  readonly budgetTurns?: number;
 
   constructor(opts?:
     | number
     | {
         budgetUsd?: number;
-        budget?: { usd?: number; tokens?: number };
+        budget?: { usd?: number; tokens?: number; turns?: number };
         /** Append-only event file, e.g. <cwd>/.pi/swarm/ledger.jsonl. */
         file?: string;
       },
@@ -34,6 +36,7 @@ export class Ledger {
     }
     this.budgetUsd = opts?.budget?.usd ?? opts?.budgetUsd;
     this.budgetTokens = opts?.budget?.tokens;
+    this.budgetTurns = opts?.budget?.turns;
     this.file = opts?.file;
     if (this.file) this.load();
   }
@@ -100,6 +103,9 @@ export class Ledger {
     }
     if (this.budgetTokens !== undefined && this.total.input + this.total.output >= this.budgetTokens) {
       return `token budget exceeded: ${formatTokens(this.total.input + this.total.output)} of ${formatTokens(this.budgetTokens)}`;
+    }
+    if (this.budgetTurns !== undefined && this.total.turns >= this.budgetTurns) {
+      return `turn budget exceeded: ${this.total.turns} of ${this.budgetTurns} turns`;
     }
     return undefined;
   }
