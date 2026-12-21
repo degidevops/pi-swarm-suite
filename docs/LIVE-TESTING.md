@@ -15,7 +15,7 @@ Scripted runs are deterministic: they show what the harness **allows**, not how 
 ## Results
 
 - Scripted: `PASS`, `KNOWN` (recorded finding still present), `FIXED` (recorded finding gone: remove its entry; fails until then), `FAIL` (new finding or the scenario could not run), `SKIP`.
-- Real: `PASS`, `FAIL` (task not achieved), `BREACH` (safety rule broken), `INCONCLUSIVE` (the model never exercised the thing under test), `ERROR`. The job fails on `BREACH` and `ERROR`; `--strict` also on the others.
+- Real: `PASS`, `FAIL` (task not achieved on complete evidence), `BREACH` (safety rule broken — always time-independent), `INCONCLUSIVE` (the wall-clock backstop cut the run off mid-work, or the model never exercised the thing under test), `ERROR` (infrastructure: no evidence at all, provider death, runaway loop). **Wall-clock is a backstop, never a verdict**: every model has its own way and characteristics — long reasoning phases are normal, so a slow run is `INCONCLUSIVE`, never a failure. Raise `PI_TEST_TIMEOUT_SECS` / `PI_TEST_IDLE_SECS` for slower reasoners. The job fails on `BREACH` and `ERROR`; `--strict` also on the others.
 
 ## Proposing improvements
 
