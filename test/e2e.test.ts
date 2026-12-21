@@ -232,6 +232,7 @@ describe("e2e: team", () => {
     await run(tool, cwd, { action: "create", name: "t8", teammates: [{ name: "alice", agent: "dev" }], tasks: [{ subject: "x", description: "WRITE:z.txt=1" }] });
     const started = text(await run(tool, cwd, { action: "run", name: "t8", background: true }));
     expect(started).toContain("job-1");
+    expect(started).toContain("one-shot"); // warns that pi -p loses the run at turn end
     for (let i = 0; i < 100 && !done.length; i++) await wait(200);
     expect(done[0]).toMatch(/^job-1:done:Team t8/);
   }, 60_000);
@@ -358,6 +359,7 @@ describe("e2e: workflow", () => {
     const first = await run(tool, cwd, { stages, runId: "r1" });
     expect(text(first)).toContain("2/2 stages");
     expect(text(first)).toContain("4 step(s) executed, 0 replayed");
+    expect(text(first)).toContain("The workflow is complete. Report this result to the user now"); // next-step hint: small models otherwise keep calling tools
     expect(readInvocations(logFile)).toHaveLength(4);
     const again = await run(tool, cwd, { stages, runId: "r1" });
     expect(text(again)).toContain("0 step(s) executed, 4 replayed");

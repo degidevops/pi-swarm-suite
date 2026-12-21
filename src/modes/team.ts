@@ -873,7 +873,7 @@ export function teamTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeof
           if (p.background) {
             if (rt.runningJobs().some((j) => j.name === `team:${p.name}`)) throw new Error(`team ${p.name} is already running in the background.`);
             const job = rt.startJob("team", `team:${p.name}`, (jobSignal) => runTeam(rt, team, jobSignal, () => undefined), p.name);
-            return text(`Started ${job.id} in the background for team ${p.name}. You will be notified when it settles; use action=status or /swarm jobs to check, action=message to talk to teammates meanwhile.`);
+            return text(`Started ${job.id} in the background for team ${p.name}. You will be notified when it settles — but only while this session stays alive; in a one-shot session (pi -p) the run is lost when your turn ends, so prefer action=run WITHOUT background:true there. Meanwhile: action=status, /swarm jobs, action=message.`);
           }
           return text(await runTeam(rt, team, signal, (m) => onUpdate?.({ content: [{ type: "text", text: m }], details: {} })));
         }

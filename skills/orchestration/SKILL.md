@@ -57,7 +57,7 @@ If other delegation tools are also installed (e.g. billion-context's `acp_delega
 
 ## swarm_team flow
 1. `action: "create"` with `teammates` and `tasks`. Task ids are "1", "2", … in order; `deps` reference earlier ids. Add `plan: true` to risky tasks.
-2. `action: "run"`. Add `background: true` to keep working while it runs; you are notified when it settles.
+2. `action: "run"`. `background: true` keeps the session working while the team runs — but only in a long-lived interactive session: in a one-shot session (pi -p) the run is lost when your turn ends, so run in the foreground there.
 3. If a task shows **awaiting approval**, read the plan in the status and answer with `action: "approve"` (optional text) or `"revise"` (text = what to change), then `run` again.
 4. While running: `action: "status"`, `action: "message"` (to a teammate or `"all"`, delivered live to a working teammate), `action: "inbox"` (what teammates sent you).
 5. Interrupted or stopped? Call `run` again: unfinished tasks resume, completed ones are kept.
@@ -65,7 +65,7 @@ If other delegation tools are also installed (e.g. billion-context's `acp_delega
 Teammates have `team_message`, `team_inbox`, `team_tasks` to coordinate (interfaces, blockers, handoffs). Tell them to message only when it matters.
 
 ## swarm_workflow flow
-Stages run in order. `fanout` = one worker per item (parallel; `worktree: true` gives each item its own branch); `single` = one worker (reduce/verify). Use `{item}`, `{index}`, `{results}`, `{input}` in templates. Pass the same `runId` to resume: completed steps replay from the journal at no cost. `background: true` returns immediately and notifies on completion.
+Stages run in order. `fanout` = one worker per item (parallel; `worktree: true` gives each item its own branch); `single` = one worker (reduce/verify). Use `{item}`, `{index}`, `{results}`, `{input}` in templates. Pass the same `runId` to resume: completed steps replay from the journal at no cost. `background: true` returns immediately and notifies on completion — only in a long-lived session; in a one-shot session (pi -p) the run is lost at turn end, so run in the foreground.
 
 ## swarm_team new features
 - `action: "team_task_add"` — teammates create pending tasks; subject, description, deps, files, plan. Lead approves/revises.

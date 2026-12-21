@@ -180,7 +180,7 @@ async function runWorkflow(rt: Runtime, p: Params, signal: AbortSignal | undefin
     `— ${formatUsd(u.cost)} · ↑${formatTokens(u.input)} ↓${formatTokens(u.output)}` +
     (uniq.length ? `\n— branches (not merged): ${uniq.join(", ")}` : "") +
     (failures.length ? `\n⚠ ${failures.length} failed step(s):\n${failures.slice(0, 10).map((f) => `  - ${f}`).join("\n")}` : "") +
-    (incomplete ? `\nResume with runId="${runId}" (completed steps are free).` : "");
+    (incomplete ? `\nResume with runId="${runId}" (completed steps are free).` : "\n\nThe workflow is complete. Report this result to the user now in plain text and stop — do not call any more tools for this task.");
   return { text, details: { runId, executed, replayed, failures: failures.length, branches: uniq } };
 }
 
@@ -206,7 +206,7 @@ export function workflowTool(getRt: (cwd: string) => Runtime): ToolDefinition<ty
         if (errors.length) throw new Error(`Invalid workflow:\n- ${errors.join("\n- ")}`);
         const runId = p.runId ? assertSafeName(p.runId, "runId") : newRunId();
         const job = rt.startJob("workflow", `workflow:${runId}`, async (jobSignal) => (await runWorkflow(rt, { ...p, runId }, jobSignal, () => undefined)).text);
-        return { content: [{ type: "text", text: `Started ${job.id} (run ${runId}) in the background. You will be notified with the result; resume later with runId="${runId}" if needed.` }], details: { runId, job: job.id } };
+        return { content: [{ type: "text", text: `Started ${job.id} (run ${runId}) in the background. You will be notified with the result — but only while this session stays alive; in a one-shot session (pi -p) the run is lost when your turn ends, so prefer a foreground run there. Resume later with runId="${runId}" if needed.` }], details: { runId, job: job.id } };
       }
       const r = await runWorkflow(rt, p, signal, (m) => onUpdate?.({ content: [{ type: "text", text: m }], details: {} }));
       return { content: [{ type: "text", text: r.text }], details: r.details };
