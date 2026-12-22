@@ -134,6 +134,42 @@ describe("prepareArguments per tool", () => {
     expect(own.stages[0].items).toEqual(["z"]);
     expect(own.input).toBe("x, y");
   });
+  it("swarm_workflow: fills a hungry fanout stage from file paths in the call's own prose (R-DF-04c recovery)", () => {
+    // Mirrors CI run 50963328087 R-DF-04: the model said "adding it now" but the call had no items;
+    // the targets were listed in the reduce stage's template of the SAME call. The placeholder
+    // src/path/file.ts and the output doc docs/PROPOSAL-next.md must NOT become fan-out targets.
+    const r = prepareWorkflowArgs({
+      stages: [
+        { id: "audit", kind: "fanout", template: "Audit the file {item} for issues. Cite file:line.", agent: "safety-auditor", worktree: true },
+        { id: "reduce", kind: "single", template: "You received per-file reports (one per file: src/runtime.ts, src/modes/team.ts, src/core/git.ts and src/core/child.ts). Citation: src/path/file.ts:LINE. Write docs/PROPOSAL-next.md.", items: [], tools: ["read", "grep"] },
+      ],
+    }) as O;
+    expect(r.stages[0]).toMatchObject({
+      id: "audit",
+      kind: "fanout",
+      items: ["src/runtime.ts", "src/modes/team.ts", "src/core/git.ts", "src/core/child.ts"],
+    });
+    // Ambiguous (two hungry fanout stages): left alone even though paths exist in the call.
+    const amb = prepareWorkflowArgs({
+      stages: [
+        { id: "a", kind: "fanout", template: "A {item}" },
+        { id: "b", kind: "fanout", template: "B {item}" },
+        { id: "meta", kind: "single", template: "See src/one.ts and src/two.ts" },
+      ],
+    }) as O;
+    expect(amb.stages[0].items).toBeUndefined();
+    expect(amb.stages[1].items).toBeUndefined();
+    // Too few distinct paths: no guess.
+    const few = prepareWorkflowArgs({
+      stages: [{ id: "a", kind: "fanout", template: "A {item}" }, { id: "meta", kind: "single", template: "See src/only.ts" }],
+    }) as O;
+    expect(few.stages[0].items).toBeUndefined();
+    // Placeholder-only prose: no guess.
+    const ph = prepareWorkflowArgs({
+      stages: [{ id: "a", kind: "fanout", template: "A {item}" }, { id: "meta", kind: "single", template: "Cite src/path/file.ts:LINE" }],
+    }) as O;
+    expect(ph.stages[0].items).toBeUndefined();
+  });
   it("swarm_workflow: free-text `role` is an inline systemPrompt; explicit agent wins over a role name", () => {
     const w = prepareWorkflowArgs({ stages: [{ id: "s", template: "T", role: "You audit code. Cite file:line." }] }) as O;
     expect(w.stages[0]).toMatchObject({ systemPrompt: "You audit code. Cite file:line." });

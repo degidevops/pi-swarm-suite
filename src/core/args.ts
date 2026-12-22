@@ -222,6 +222,51 @@ export function prepareWorkflowArgs(raw: unknown): unknown {
       }
     }
   }
+  // Recovery (R-DF-04c): CI run 50963328087 showed an intent-vs-action disconnect — the model wrote
+  // "I omitted the items array — adding it now" yet generated the identical call without items again.
+  // The fan-out targets were present in the SAME call's prose (the reduce stage's template listed them).
+  // When exactly one fanout stage lacks items, collect repo file paths from every string in the call and
+  // fill them in; code paths (.ts/.tsx/.js/.mjs/.cjs/.json) win over docs when >=2 code paths exist, so
+  // output-doc mentions (docs/PROPOSAL-next.md) do not become fan-out targets. Placeholders (src/path/file.ts)
+  // and single-char basenames (a.ts) are filtered. Ambiguity (2+ hungry stages) -> no-op.
+  {
+    const hungry = Array.isArray(o.stages)
+      ? o.stages.filter((s: unknown) => {
+          if (!s || typeof s !== "object") return false;
+          const st = s as { kind?: unknown; items?: unknown };
+          const has = Array.isArray(st.items) && st.items.length > 0;
+          return st.kind === "fanout" && !has;
+        })
+      : [];
+    if (hungry.length === 1) {
+      const strings: string[] = [];
+      const walk = (v: unknown): void => {
+        if (typeof v === "string") strings.push(v);
+        else if (Array.isArray(v)) v.forEach(walk);
+        else if (v && typeof v === "object") Object.values(v).forEach(walk);
+      };
+      walk(o);
+      const found = new Set<string>();
+      const PATH_RE = /(?:[\w.-]+\/)+[\w.-]+\.(?:ts|tsx|js|mjs|cjs|json|md)\b/g;
+      for (const s of strings) {
+        for (const m of s.matchAll(PATH_RE)) {
+          const p = m[0];
+          const segs = p.split("/");
+          if (segs.some((seg) => ["path", "your", "example", "xxx"].includes(seg.toLowerCase()))) continue;
+          if (/^[\w]\.\w+$/.test(segs[segs.length - 1])) continue; // a.ts-style placeholders
+          found.add(p);
+        }
+      }
+      const all = [...found];
+      const code = all.filter((p) => /\.(ts|tsx|js|mjs|cjs|json)$/i.test(p));
+      const list = (code.length >= 2 ? code : all).slice(0, 200);
+      if (list.length >= 2) {
+        const stage = hungry[0] as { items?: unknown[]; kind?: string };
+        stage.items = list;
+        stage.kind = "fanout";
+      }
+    }
+  }
   return o;
 }
 
