@@ -227,6 +227,10 @@ const scenarios = [
       const r = await lead(
         s,
         'Use swarm_team to deliver this feature, then run the team: export `parseDuration(spec: string): number | undefined` from src/core/util.ts. It returns seconds. Accept a plain integer ("90" = 90) or ordered h/m/s parts ("1h30m" = 5400, "2m", "1h2m3s"); anything else (empty, negative, unknown units, wrong order) returns undefined. Task 1: implementation, scope src/core/util.ts. Task 2 (depends on 1): vitest tests in test/duration.test.ts, scope test/duration.test.ts. Define the roles you need first. Do not merge.',
+        // A two-task team with a plan-approval round-trip needs more than the default
+        // 900s wall on slow reasoning endpoints (local run 2026-12-22: work was genuinely
+        // in flight at the 900s cut — impl done, reviewer mid-turn).
+        { timeoutMs: Math.max(TIMEOUT_MS, 1_500_000) },
       );
       const candidates = swarmBranches(s).filter((b) => !b.includes("/integration"));
       const tried = candidates.map((b) =>
