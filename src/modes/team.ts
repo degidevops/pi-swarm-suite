@@ -769,7 +769,7 @@ export function teamTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeof
     promptSnippet:
       'swarm_team({ action: "create", name: "feature-x", teammates: [{ name: "impl", systemPrompt: "You implement features. Cite file:line.", tools: ["read","edit","write"] }], tasks: [{ subject: "…", description: "…", files: ["src/x/**"] }] })',
     promptGuidelines: [
-      "With swarm_team, split work along module boundaries, declare deps, and give each task a `files` scope so teammates cannot collide. Use background:true for long runs and keep working; you are notified when it settles. Agents never merge: tell the user to run /swarm merge <team> after review.",
+      "With swarm_team, split work along module boundaries, declare deps, and give each task a `files` scope so teammates cannot collide. Use background:true only in long-lived interactive sessions; in a one-shot session (pi -p) your turn ending ends the process and the run is lost — there, run in the foreground. Agents never merge: tell the user to run /swarm merge <team> after review.",
     ],
     parameters: TeamParams,
     prepareArguments: prepareTeamArgs as never,
@@ -834,8 +834,18 @@ export function teamTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeof
           return text(`Task ${t.id} requested: ${p.subject} — pending, awaiting the lead's plan approval.\n${statusText(rt.cwd, p.name)}`);
         }
         case "message": {
+          // Fail fast with a teachable error BEFORE loadTeam: CI run 50952561477 (R-DF-02) showed the lead
+          // repeating a text-less message call 4x on the bare "message requires to and text." until the
+          // circuit breaker aborted the whole run.
+          if (!p.to || !p.text) {
+            const got = Object.keys(p).filter((k) => (p as Record<string, unknown>)[k] !== undefined);
+            throw new Error(
+              `message requires "to" and "text" (received: ${got.join(", ") || "nothing"}). ` +
+                `Example: swarm_team({ "action": "message", "name": "<team>", "to": "<teammate|lead|all>", "text": "<message>" }). ` +
+                `To answer a task plan instead, use action="approve"/"revise" with taskId and text.`,
+            );
+          }
           const team = loadTeam(rt.cwd, p.name);
-          if (!p.to || !p.text) throw new Error("message requires to and text.");
           const box = new Mailbox(path.join(dir, "inbox"));
           if (p.kind !== undefined && !isMessageKind(p.kind)) throw new Error(`unknown kind "${p.kind}". Use: ${MESSAGE_KINDS.join(", ")}`);
           const kind = p.kind as (typeof MESSAGE_KINDS)[number] | undefined;
@@ -853,12 +863,21 @@ export function teamTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeof
         }
         case "approve":
         case "revise": {
+          const got = Object.keys(p).filter((k) => (p as Record<string, unknown>)[k] !== undefined);
+          if (!p.taskId)
+            throw new Error(
+              `${p.action} requires taskId (the id of the task awaiting approval) (received: ${got.join(", ") || "nothing"}). ` +
+                `Example: swarm_team({ "action": "${p.action}", "name": "<team>", "taskId": "1"${p.action === "revise" ? ', "text": "<what to change>"' : ""} }).`,
+            );
           loadTeam(rt.cwd, p.name);
-          if (!p.taskId) throw new Error(`${p.action} requires taskId.`);
           const store = new TaskStore(path.join(dir, "tasks"));
           const t = store.get(p.taskId);
           if (!t || t.status !== "awaiting_approval") throw new Error(`task ${p.taskId} is not awaiting approval.`);
-          if (p.action === "revise" && !p.text) throw new Error("revise requires text (what to change).");
+          if (p.action === "revise" && !p.text)
+            throw new Error(
+              `revise requires text (what to change) (received: ${got.join(", ") || "nothing"}). ` +
+                `Example: swarm_team({ "action": "revise", "name": "<team>", "taskId": "1", "text": "<feedback for the new plan>" }).`,
+            );
           store.update(t.id, { status: "pending", planApproved: p.action === "approve", planFeedback: p.text ?? t.planFeedback });
           appendLog(teamLog(rt.cwd, p.name), p.action, { task: t.id });
           return text(`Task ${t.id} ${p.action === "approve" ? "approved" : "sent back for a new plan"}. Run the team again to continue.`);

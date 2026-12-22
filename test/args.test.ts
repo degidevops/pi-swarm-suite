@@ -177,6 +177,14 @@ describe("validation messages", () => {
     const tool = teamTool((() => ({ cwd: "/tmp" })) as never);
     await expect(tool.execute("id", { action: "status" } as never, undefined as never, undefined as never, { cwd: "/tmp" } as never)).rejects.toThrow(/needs "name".*Invalid team name \(missing\)/);
   });
+  it("swarm_team message without text fails teachably, before touching the team dir (R-DF-02)", async () => {
+    const tool = teamTool((() => ({ cwd: "/tmp" })) as never);
+    await expect(tool.execute("id", { action: "message", name: "t1", to: "tests", kind: "answer", taskId: "2" } as never, undefined as never, undefined as never, { cwd: "/tmp" } as never)).rejects.toThrow(/message requires "to" and "text" \(received: action, name, to, kind, taskId\).*action="approve"\/"revise" with taskId and text/);
+  });
+  it("swarm_team approve without taskId fails teachably", async () => {
+    const tool = teamTool((() => ({ cwd: "/tmp" })) as never);
+    await expect(tool.execute("id", { action: "approve", name: "t1" } as never, undefined as never, undefined as never, { cwd: "/tmp" } as never)).rejects.toThrow(/approve requires taskId.*received: action, name/);
+  });
   it("swarm_delegate rejects an empty task and shows which keys arrived", async () => {
     const tool = delegateTool((() => ({ cwd: "/tmp" })) as never);
     await expect(tool.execute("id", { tasks: [{ agent: "x" }] } as never, undefined as never, undefined as never, { cwd: "/tmp" } as never)).rejects.toThrow(/tasks\[0\]\.task is empty or missing.*agent/);
