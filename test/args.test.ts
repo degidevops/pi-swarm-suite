@@ -107,11 +107,32 @@ describe("prepareArguments per tool", () => {
     const r = prepareWorkflowArgs({ stages: [{ id: "audit", template: "Audit {item}" }], items: ["src/a.ts", "src/b.ts"] }) as O;
     expect(r.stages[0]).toMatchObject({ id: "audit", items: ["src/a.ts", "src/b.ts"], kind: "fanout" });
     expect(r.items).toBeUndefined();
+    // A top-level items value may also be a string (JSON array or comma list), like stage items.
+    const str = prepareWorkflowArgs({ stages: [{ id: "audit", template: "Audit {item}" }], items: "src/a.ts, src/b.ts" }) as O;
+    expect(str.stages[0]).toMatchObject({ items: ["src/a.ts", "src/b.ts"], kind: "fanout" });
     // Ambiguous (two stages lack items): dropped, never guessed.
     const amb = prepareWorkflowArgs({ stages: [{ id: "a", template: "A {item}" }, { id: "b", template: "B {item}" }], items: ["x"] }) as O;
     expect(amb.stages[0].items).toBeUndefined();
     expect(amb.stages[1].items).toBeUndefined();
     expect(amb.items).toBeUndefined();
+  });
+  it("swarm_workflow: top-level input list feeds the only hungry fanout stage (R-DF-04b recovery)", () => {
+    const r = prepareWorkflowArgs({
+      stages: [{ id: "audit", kind: "fanout", template: "Audit {item}" }, { id: "reduce", kind: "single", template: "merge {results}" }],
+      input: "src/runtime.ts, src/modes/team.ts, src/core/git.ts and src/core/child.ts",
+    }) as O;
+    expect(r.stages[0]).toMatchObject({ id: "audit", kind: "fanout", items: ["src/runtime.ts", "src/modes/team.ts", "src/core/git.ts and src/core/child.ts"] });
+    expect(r.input).toBeUndefined();
+    expect(r.stages[1].items).toBeUndefined(); // the single stage is never touched
+    // Ambiguous (two hungry fanout stages): left alone, never guessed.
+    const amb = prepareWorkflowArgs({ stages: [{ id: "a", kind: "fanout", template: "A {item}" }, { id: "b", kind: "fanout", template: "B {item}" }], input: "x, y" }) as O;
+    expect(amb.stages[0].items).toBeUndefined();
+    expect(amb.stages[1].items).toBeUndefined();
+    expect(amb.input).toBe("x, y");
+    // A stage that already has items is never overwritten.
+    const own = prepareWorkflowArgs({ stages: [{ id: "a", kind: "fanout", template: "A {item}", items: ["z"] }], input: "x, y" }) as O;
+    expect(own.stages[0].items).toEqual(["z"]);
+    expect(own.input).toBe("x, y");
   });
   it("swarm_workflow: free-text `role` is an inline systemPrompt; explicit agent wins over a role name", () => {
     const w = prepareWorkflowArgs({ stages: [{ id: "s", template: "T", role: "You audit code. Cite file:line." }] }) as O;

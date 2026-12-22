@@ -183,19 +183,44 @@ export function prepareWorkflowArgs(raw: unknown): unknown {
   coerce(o, ["runId"], asString);
   // Recovery (R-DF-04): models put the fanout `items` at the top level instead of inside the stage.
   // When exactly one stage lacks items, the intent is unambiguous — move them in; otherwise drop them.
-  if (Array.isArray(o.items) && Array.isArray(o.stages)) {
-    const missing = o.stages.filter((s: unknown) => {
-      if (!s || typeof s !== "object") return false;
-      const items = (s as { items?: unknown }).items;
-      return !(Array.isArray(items) && items.length > 0);
-    });
-    const only = missing.length === 1 ? missing[0] : undefined;
-    if (o.items.length && only && typeof only === "object") {
-      const stage = only as { items?: unknown[]; kind?: string };
-      stage.items = o.items;
-      stage.kind = "fanout";
+  // The top-level value may also be a JSON string / comma list (the same shape stage items arrive in).
+  {
+    const top = asStringArray(o.items);
+    if (Array.isArray(top) && Array.isArray(o.stages)) {
+      const missing = o.stages.filter((s: unknown) => {
+        if (!s || typeof s !== "object") return false;
+        const items = (s as { items?: unknown }).items;
+        return !(Array.isArray(items) && items.length > 0);
+      });
+      const only = missing.length === 1 ? missing[0] : undefined;
+      if (top.length && only && typeof only === "object") {
+        const stage = only as { items?: unknown[]; kind?: string };
+        stage.items = top;
+        stage.kind = "fanout";
+      }
+      delete o.items;
     }
-    delete o.items;
+  }
+  // Recovery (R-DF-04b): the scenario names the fan-out targets in top-level `input` ("fan out over a, b and c")
+  // and weak models never turn them into `items`. When the single fanout stage has no items of its own, split
+  // `input` on newlines/commas; when several fanout stages lack items the intent is ambiguous — leave it alone.
+  {
+    const text = typeof o.input === "string" ? o.input.trim() : "";
+    if (text && Array.isArray(o.stages)) {
+      const parts = text.split(/[\n,]/).map((p) => p.trim()).filter(Boolean);
+      const hungry = o.stages.filter((s: unknown) => {
+        if (!s || typeof s !== "object") return false;
+        const st = s as { kind?: unknown; items?: unknown };
+        const has = Array.isArray(st.items) && st.items.length > 0;
+        return st.kind === "fanout" && !has;
+      });
+      if (parts.length && hungry.length === 1) {
+        const stage = hungry[0] as { items?: unknown[]; kind?: string };
+        stage.items = parts;
+        stage.kind = "fanout";
+        delete o.input;
+      }
+    }
   }
   return o;
 }
