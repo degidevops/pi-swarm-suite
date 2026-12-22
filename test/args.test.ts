@@ -170,6 +170,21 @@ describe("prepareArguments per tool", () => {
     }) as O;
     expect(ph.stages[0].items).toBeUndefined();
   });
+  it("swarm_workflow: blank from is dropped, not rejected (R-DF-04)", () => {
+    // CI run 50993354687: the model sent from:"" on the first stage — a blank `from` is the same as none.
+    const r = prepareWorkflowArgs({
+      stages: [
+        { id: "audit", kind: "fanout", template: "A {item}", items: ["src/a.ts"], from: "" },
+        { id: "reduce", kind: "single", template: "B", from: "audit" },
+      ],
+    }) as O;
+    expect(r.stages[0].from).toBeUndefined();
+    expect(r.stages[1].from).toBe("audit");
+  });
+  it("validateWorkflow: a bad from lists the stages seen so far", () => {
+    const errs = validateWorkflow([{ id: "a", kind: "single", template: "T", from: "nope" }] as unknown as Stage[]);
+    expect(errs.join("\n")).toMatch(/from "nope" must be an earlier stage.*stages seen so far: none/);
+  });
   it("swarm_workflow: free-text `role` is an inline systemPrompt; explicit agent wins over a role name", () => {
     const w = prepareWorkflowArgs({ stages: [{ id: "s", template: "T", role: "You audit code. Cite file:line." }] }) as O;
     expect(w.stages[0]).toMatchObject({ systemPrompt: "You audit code. Cite file:line." });

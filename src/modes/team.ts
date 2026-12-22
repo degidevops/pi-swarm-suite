@@ -770,6 +770,7 @@ export function teamTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeof
       'swarm_team({ action: "create", name: "feature-x", teammates: [{ name: "impl", systemPrompt: "You implement features. Cite file:line.", tools: ["read","edit","write"] }], tasks: [{ subject: "…", description: "…", files: ["src/x/**"] }] })',
     promptGuidelines: [
       "With swarm_team, split work along module boundaries, declare deps, and give each task a `files` scope so teammates cannot collide. Use background:true only in long-lived interactive sessions; in a one-shot session (pi -p) your turn ending ends the process and the run is lost — there, run in the foreground. Agents never merge: tell the user to run /swarm merge <team> after review.",
+      "swarm_team plan mode: approving a task plan (action=approve) does not start work — immediately call action=run again to continue the team.",
     ],
     parameters: TeamParams,
     prepareArguments: prepareTeamArgs as never,
@@ -872,7 +873,18 @@ export function teamTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeof
           loadTeam(rt.cwd, p.name);
           const store = new TaskStore(path.join(dir, "tasks"));
           const t = store.get(p.taskId);
-          if (!t || t.status !== "awaiting_approval") throw new Error(`task ${p.taskId} is not awaiting approval.`);
+          // Split the conflated case into two teachable errors (CI run 50993354687 R-DF-02: the lead
+          // approved a plan, then kept re-approving and sending malformed messages instead of calling
+          // action=run again — approval alone does not start work).
+          if (!t)
+            throw new Error(
+              `task ${p.taskId} was not found in team ${p.name}. Call swarm_team({ "action": "status", "name": "${p.name}" }) to see the task ids.`,
+            );
+          if (t.status !== "awaiting_approval")
+            throw new Error(
+              `task ${p.taskId} is not awaiting approval (status: ${t.status}) — there is nothing to ${p.action}. ` +
+                `Approval is a one-time step per plan; to continue the team call: swarm_team({ "action": "run", "name": "${p.name}" }).`,
+            );
           if (p.action === "revise" && !p.text)
             throw new Error(
               `revise requires text (what to change) (received: ${got.join(", ") || "nothing"}). ` +
@@ -880,7 +892,10 @@ export function teamTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeof
             );
           store.update(t.id, { status: "pending", planApproved: p.action === "approve", planFeedback: p.text ?? t.planFeedback });
           appendLog(teamLog(rt.cwd, p.name), p.action, { task: t.id });
-          return text(`Task ${t.id} ${p.action === "approve" ? "approved" : "sent back for a new plan"}. Run the team again to continue.`);
+          return text(
+            `Task ${t.id} ${p.action === "approve" ? "approved" : "sent back for a new plan"}. ` +
+              `Approval alone does not start work — continue with: swarm_team({ "action": "run", "name": "${p.name}" }).`,
+          );
         }
         case "status":
           return text(`${teamStatus(rt.cwd, p.name)}${rt.runningJobs().length ? `\n\nBackground jobs: ${rt.runningJobs().map((j) => `${j.id} (${j.name})`).join(", ")}` : ""}`);

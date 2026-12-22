@@ -173,6 +173,9 @@ export function prepareWorkflowArgs(raw: unknown): unknown {
     }
     delete s.role;
     coerce(s, ["agent", "from"], asString);
+    // H-1 pattern (CI run 50993354687 R-DF-04): the model sent from:"" — a blank `from` is the same as
+    // no `from`; drop it instead of failing validation on an empty stage reference.
+    if (blank(s.from)) delete s.from;
     coerce(s, ["items", "tools"], asStringArray);
     coerce(s, ["worktree"], asBool);
     coerce(s, ["concurrency"], asNumber);

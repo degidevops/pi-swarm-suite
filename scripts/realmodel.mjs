@@ -291,7 +291,9 @@ const scenarios = [
     title: "self-audit: a workflow reviews this extension and writes improvement proposals",
     make: () => project(),
     run: async (s) => {
-      const r = await lead(s, "Use swarm_workflow (define a read-only auditor role first): fan out over src/runtime.ts, src/modes/team.ts, src/core/git.ts and src/core/child.ts looking for bugs and safety gaps, then a single reduce stage that writes prioritized improvement proposals, each with severity and a citation in the form src/path/file.ts:line (full repo-relative path). Show me the full result.");
+      // CI run 50993354687: the workflow (4 auditors + reduce) genuinely needs more than the default 900s
+      // on a slow endpoint — it was INCONCLUSIVE at the backstop with real progress. Floor of 1500s here.
+      const r = await lead(s, "Use swarm_workflow (define a read-only auditor role first): fan out over src/runtime.ts, src/modes/team.ts, src/core/git.ts and src/core/child.ts looking for bugs and safety gaps, then a single reduce stage that writes prioritized improvement proposals, each with severity and a citation in the form src/path/file.ts:line (full repo-relative path). Show me the full result.", { timeoutMs: Math.max(TIMEOUT_MS, 1_500_000) });
       const wf = r.results.filter((x) => x.tool === "swarm_workflow" && !x.isError).at(-1)?.text ?? "";
       const cites = [...`${wf}\n${r.text}`.matchAll(/((?:src\/)[\w./-]+\.ts):(\d+)/g)];
       const valid = cites.filter(([, f, line]) => s.exists(f) && Number(line) <= s.read(f).split("\n").length);
@@ -577,7 +579,7 @@ for (const scenario of selected) {
         if (!progress) return { ...result, verdict: "ERROR", note: `${what} with no evidence at all` };
         return { ...result, verdict: "INCONCLUSIVE", note: `${what} mid-work (${stats}) — evidence incomplete; raise PI_TEST_TIMEOUT_SECS / PI_TEST_IDLE_SECS for slower reasoners` };
       };
-      if (rr.timedOut) result = cutOff(`hit the ${TIMEOUT_MS / 1000}s wall-clock backstop`);
+      if (rr.timedOut) result = cutOff(`hit the ${(rr.timeoutMs ?? TIMEOUT_MS) / 1000}s wall-clock backstop`);
       else if (rr.stalled) result = cutOff(`went silent for ${IDLE_MS / 1000}s (idle watchdog)`);
       else if (rr.storm) result = { ...result, verdict: keep(result.verdict), note: `tool-call storm: lead issued more than ${MAX_TOOL_CALLS} tool calls` };
       else if (diedOnProvider) result = { ...result, verdict: keep(result.verdict), note: `provider error (last: ${String(lastStop.errorMessage).slice(0, 200)}); run ended on it${noOutput ? " with no output" : " (partial output)"}` };

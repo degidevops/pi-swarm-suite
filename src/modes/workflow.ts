@@ -53,7 +53,7 @@ export function validateWorkflow(stages: Stage[]): string[] {
       else if (s.items.length > 200) errors.push(`stage "${s.id}": at most 200 items`);
     } else if (s.items?.length) errors.push(`stage "${s.id}": items are only valid for fanout`);
     if (s.worktree && s.kind !== "fanout") errors.push(`stage "${s.id}": worktree is only valid for fanout`);
-    if (s.from !== undefined && !seen.has(s.from)) errors.push(`stage "${s.id}": from "${s.from}" must be an earlier stage`);
+    if (s.from !== undefined && !seen.has(s.from)) errors.push(`stage "${s.id}": from "${s.from}" must be an earlier stage (stages seen so far: ${[...seen].join(", ") || "none"} — use one of those ids, or omit "from")`);
     seen.add(s.id);
   });
   return errors;

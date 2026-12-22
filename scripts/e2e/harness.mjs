@@ -306,7 +306,7 @@ export function runPi(sandbox, prompt, { model = "mock/mock-model", approve = tr
       if (idleTimer) clearInterval(idleTimer);
       if (buffer) onLine(buffer);
       killGroup();
-      resolve({ code, results, calls, events, usage, text, stderr: error ?? stderr, timedOut, stalled, storm, errorStops, retryEvents });
+      resolve({ code, results, calls, events, usage, text, stderr: error ?? stderr, timedOut, stalled, storm, errorStops, retryEvents, timeoutMs });
     };
     child.on("error", (e) => finish(null, `failed to start pi: ${e.message}`));
     child.on("close", (code) => finish(code));

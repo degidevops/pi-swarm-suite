@@ -70,7 +70,7 @@ export function buildSwarmSection(competitors: readonly string[], customRolesOnl
     "",
     "Pick by task shape:",
     "- Independent, self-contained tasks (review, research, tests, small edits) → swarm_delegate. One call, many tasks, run in parallel; chain:true for a pipeline.",
-    "- Dependent tasks, modules built in order, work that must merge → swarm_team: shared task list, deps, per-task worktrees, file-ownership scopes, plan approval, gates, review.",
+    "- Dependent tasks, modules built in order, work that must merge → swarm_team: shared task list, deps, per-task worktrees, file-ownership scopes, plan approval, gates, review. Approving a plan (action=approve) does not start work — call action=run again after approving.",
     "- Many items (files/modules) then reduce/verify; runs that must survive interruption → swarm_workflow: fan-out with journaled resume.",
     "- One small task → do it yourself; do not spawn workers.",
     "",
