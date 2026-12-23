@@ -4,7 +4,7 @@ import { Type, type Static } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { CHILD_TOOL_NAMES, type Runtime } from "../runtime.ts";
 import { addUsage, type Usage, type WorkerResult } from "../types.ts";
-import { TaskStore, type TaskRecord } from "../core/tasks.ts";
+import { TaskStore, type TaskRecord, taskClaimableBy } from "../core/tasks.ts";
 import { clearAllPresence } from "../core/presence.ts";
 import { Mailbox, type MailMessage, MESSAGE_KINDS, formatMessages, isMessageKind } from "../core/mailbox.ts";
 import { type Teammate, TEAM_PROTOCOL, renderOrgChart, resolveRecipient, validateOrg } from "../core/org.ts";
@@ -647,7 +647,7 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
       mates.map(async (mate) => {
         while (!stopped()) {
           store.settleBlocked();
-          const task = store.claimNext(mate.name);
+          const task = store.claimNext(mate.name, (t) => taskClaimableBy(t, mate.owns));
           if (!task) {
             if (!store.hasActive()) break; // nothing claimable and nothing running: settled
             await sleep(300, signal);

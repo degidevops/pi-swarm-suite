@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { TaskStore } from "../src/core/tasks.ts";
+import { TaskStore, taskClaimableBy } from "../src/core/tasks.ts";
 import { Mailbox } from "../src/core/mailbox.ts";
 import { Journal } from "../src/core/journal.ts";
 import { Ledger } from "../src/core/ledger.ts";
@@ -73,6 +73,35 @@ describe("TaskStore", () => {
     s.create({ subject: "a", description: "" });
     s.claimNext("x");
     expect(s.resetStale()).toBe(1);
+    expect(s.get("1")?.status).toBe("pending");
+  });
+});
+
+describe("taskClaimableBy (scope-aware claiming)", () => {
+  it("is unrestricted when the task has no scope or the mate owns nothing", () => {
+    const s = new TaskStore(path.join(tmp(), "t"));
+    const noScope = s.create({ subject: "a", description: "a" });
+    const scoped = s.create({ subject: "b", description: "b", files: ["test/**"] });
+    expect(taskClaimableBy(noScope, ["src/**"])).toBe(true);
+    expect(taskClaimableBy(noScope, undefined)).toBe(true);
+    expect(taskClaimableBy(scoped, undefined)).toBe(true);
+    expect(taskClaimableBy(scoped, [])).toBe(true);
+  });
+  it("requires overlap between the owned globs and the task scope", () => {
+    const s = new TaskStore(path.join(tmp(), "t"));
+    const scoped = s.create({ subject: "b", description: "b", files: ["test/**"] });
+    expect(taskClaimableBy(scoped, ["test/**"])).toBe(true);
+    expect(taskClaimableBy(scoped, ["src/**"])).toBe(false);
+  });
+  it("claimNext skips tasks the owner cannot claim (rdf02c mis-assignment)", () => {
+    const s = new TaskStore(path.join(tmp(), "t"));
+    s.create({ subject: "impl", description: "i", files: ["src/**"] }); // task 1
+    s.create({ subject: "test", description: "t", files: ["test/**"] }); // task 2
+    // A test-owning mate skips the first (src-scoped) task and claims the second.
+    const claimed = s.claimNext("qa", (t) => taskClaimableBy(t, ["test/**"]));
+    expect(claimed?.id).toBe("2");
+    expect(claimed?.subject).toBe("test");
+    // The src task is still pending — it was not stolen by the test mate.
     expect(s.get("1")?.status).toBe("pending");
   });
 });
