@@ -645,6 +645,7 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
         ts: Date.now(), type: "fail", taskId: task.id, mate: mate.name, error: truncate(lastError, 300),
       });
       appendLog(log, "task_failed", { task: task.id, mate: mate.name, error: truncate(lastError, 300) });
+      supervisionWake("task_failed", `Team ${team.name}: task ${task.id} (${task.subject}) by ${mate.name} FAILED: ${truncate(lastError, 200)}. Inspect / re-plan: swarm_team({ action: "status", name: "${team.name}" }).`);
     } finally {
       if (root && wtPath) {
         await releaseTaskBranch(wtPath); // detach so the branch can be kept (or deleted when nothing changed)

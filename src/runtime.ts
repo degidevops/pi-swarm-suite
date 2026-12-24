@@ -705,7 +705,7 @@ export class Runtime {
           info.stalledReason = `${a.reason}${probeNote}`;
           info.health = "stalled";
           log.note(`✖ killing worker: ${info.stalledReason}`);
-          this.alert("stalled", label, `${label} was stalled and has been stopped: ${info.stalledReason}. It will be reported as failed${info.team ? " and retried per maxAttempts" : ""}.`);
+          this.alert("stalled", label, `${label} was stalled and has been stopped: ${info.stalledReason}. It will be reported as failed${info.team ? " and retried per maxAttempts" : ""}.`, false, !!info.team);
           this.persistWorker(info);
           this.emitChange();
           ctl.abort();
