@@ -151,6 +151,25 @@ describe("e2e: team", () => {
     await expect(run(tool, cwd, { action: "reassign", name: "t4", taskId: "99" })).rejects.toThrow(/valid taskId/);
   }, 30_000);
 
+  it("wakes the lead with an inspection packet at task_completed (supervision Steps 2-3)", async () => {
+    const cwd = mkRepo();
+    const { rt } = mkRuntime(cwd, {}, devAgents);
+    const alerts: { kind: string; text: string; wake?: boolean }[] = [];
+    rt.onAlert = (a) => alerts.push({ kind: a.kind, text: a.text, wake: a.wake });
+    const tool = teamTool(() => rt);
+    await run(tool, cwd, {
+      action: "create",
+      ...team(cwd, { teammates: [{ name: "alice", agent: "dev" }] }),
+      tasks: [{ subject: "write a", description: "WRITE:out.txt=hello" }],
+    });
+    const r = text(await run(tool, cwd, { action: "run", name: "t1" }));
+    expect(r).toContain("1 done");
+    const sup = alerts.filter((a) => a.kind === "supervision" && a.wake === true);
+    expect(sup.length).toBeGreaterThanOrEqual(1);
+    // The wake names the task/mate and carries the task-branch diff (the worker wrote out.txt).
+    expect(sup.some((a) => a.text.includes("task 1") && a.text.includes("alice") && a.text.includes("out.txt"))).toBe(true);
+  }, 60_000);
+
   it("fails a task whose gate never passes and blocks its dependents", async () => {
     const cwd = mkRepo();
     const { rt } = mkRuntime(cwd, { gates: ["node -e \"process.exit(1)\""], maxAttempts: 2 }, devAgents);
