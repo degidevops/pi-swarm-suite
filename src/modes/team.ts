@@ -38,10 +38,12 @@ export const TeamParams = Type.Object({
       Type.Literal("revise"),
       Type.Literal("stop"),
       Type.Literal("team_task_add"),
+      Type.Literal("reassign"),
+      Type.Literal("abort_worker"),
     ],
     {
       description:
-        "create: team + tasks. add_task. run: execute until tasks settle (background:true returns at once and notifies on completion). status. message: DM a teammate/'all' (delivered live if they are working). inbox: read messages teammates sent to you. approve/revise: answer a task's plan (taskId, text). stop. team_task_add: request a new task (teammate-initiated; starts pending with needsPlan).",
+        "create: team + tasks. add_task. run: execute until tasks settle (background:true returns at once and notifies on completion). status. message: DM a teammate/'all' (delivered live if they are working). inbox: read messages teammates sent to you. approve/revise: answer a task's plan (taskId, text). stop. team_task_add: request a new task (teammate-initiated; starts pending with needsPlan). reassign: park a task pending for a different (scope-matching) mate. abort_worker: stop one running worker; its task parks as pending with no auto-retry.",
     },
   ),
   name: Type.String({ description: "Team name (letters, digits, - or _)" }),
@@ -76,7 +78,7 @@ export const TeamParams = Type.Object({
   to: Type.Optional(Type.String({ description: "message: teammate name or 'all'" })),
   text: Type.Optional(Type.String({ description: "message / approve / revise text" })),
   kind: Type.Optional(Type.String({ description: `message: ${MESSAGE_KINDS.join(" | ")} (default info). Use question when you need an answer, decision for rulings.` })),
-  taskId: Type.Optional(Type.String({ description: "approve/revise: task id" })),
+  taskId: Type.Optional(Type.String({ description: "approve/revise/reassign/abort_worker: task id" })),
   background: Type.Optional(Type.Boolean({ description: "run: do not block; you are notified when the run settles" })),
   subject: Type.Optional(Type.String({ description: "team_task_add: short task title" })),
   description: Type.Optional(Type.String({ description: "team_task_add: complete instructions incl. acceptance criteria" })),
@@ -931,6 +933,28 @@ export function teamTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeof
         case "stop":
           rt.abortAll("stop requested");
           return text("Aborted running workers and jobs. Unfinished tasks return to pending; run again to resume.");
+        case "reassign":
+        case "abort_worker": {
+          loadTeam(rt.cwd, p.name);
+          const store = new TaskStore(path.join(dir, "tasks"));
+          const t = p.taskId ? store.get(p.taskId) : undefined;
+          if (!t)
+            throw new Error(
+              `${p.action} needs a valid taskId (received: ${p.taskId ?? "nothing"}). Task ids in team ${p.name}: ${store.list().map((x) => x.id).join(", ") || "none"}. See swarm_team({ action: "status", name: "${p.name}" }).`,
+            );
+          if (t.status === "completed") throw new Error(`task ${t.id} is already completed — there is nothing to ${p.action}.`);
+          const owner = t.owner;
+          if (owner && t.status === "in_progress")
+            rt.killWorker(`${p.name}/${owner}#${t.id}`, p.action === "reassign" ? "reassigned by lead" : "aborted by lead", "lead");
+          const isRunning = t.status === "in_progress" && !!owner;
+          appendLog(teamLog(rt.cwd, p.name), p.action, { task: t.id });
+          if (p.action === "reassign") {
+            store.update(t.id, { status: "pending", owner: undefined });
+            return text(`Task ${t.id} is pending again (owner cleared) — a scope-matching mate re-claims it on the next run. Continue: swarm_team({ action: "run", name: "${p.name}" }).`);
+          }
+          if (!isRunning) return text(`Task ${t.id} is not running (status: ${t.status}) — nothing to abort; it is (re)claimed on the next run.`);
+          return text(`Worker on task ${t.id} stopped; its task parks as pending (no auto-retry). Continue: swarm_team({ action: "run", name: "${p.name}" }).`);
+        }
         case "run": {
           const team = loadTeam(rt.cwd, p.name);
           if (p.background) {

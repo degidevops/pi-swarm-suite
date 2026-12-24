@@ -128,6 +128,29 @@ describe("e2e: team", () => {
     expect(new TaskStore(path.join(teamDir(cwd, "t2"), "tasks")).get("1")?.attempts).toBe(1); // claim counted once; retry is in-task
   }, 60_000);
 
+  it("reassign parks a task pending and abort_worker is graceful (Step 4 intervention)", async () => {
+    const cwd = mkRepo();
+    const { rt } = mkRuntime(cwd, {});
+    const tool = teamTool(() => rt);
+    await run(tool, cwd, {
+      action: "create",
+      name: "t4",
+      teammates: [{ name: "alice", systemPrompt: "You are a test agent. Do the task.", tools: ["read"] }],
+      tasks: [{ subject: "a", description: "x" }, { subject: "b", description: "y" }],
+    });
+    const store = new TaskStore(path.join(teamDir(cwd, "t4"), "tasks"));
+    store.update("1", { status: "in_progress", owner: "alice" }); // simulate a task being worked
+    const r1 = text(await run(tool, cwd, { action: "reassign", name: "t4", taskId: "1" }));
+    expect(r1).toContain("pending again");
+    expect(store.get("1")?.status).toBe("pending");
+    expect(store.get("1")?.owner).toBeUndefined();
+    // The task is no longer running, so abort_worker is a graceful no-op.
+    const r2 = text(await run(tool, cwd, { action: "abort_worker", name: "t4", taskId: "1" }));
+    expect(r2).toContain("nothing to abort");
+    // An unknown taskId is a teachable error that lists the real ids.
+    await expect(run(tool, cwd, { action: "reassign", name: "t4", taskId: "99" })).rejects.toThrow(/valid taskId/);
+  }, 30_000);
+
   it("fails a task whose gate never passes and blocks its dependents", async () => {
     const cwd = mkRepo();
     const { rt } = mkRuntime(cwd, { gates: ["node -e \"process.exit(1)\""], maxAttempts: 2 }, devAgents);

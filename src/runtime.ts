@@ -60,7 +60,7 @@ export interface WorkerInfo {
   probe?: ProbeResult;
   /** Why the worker was killed (watchdog or user), if it was. */
   stalledReason?: string;
-  killedBy?: "watchdog" | "user" | "budget";
+  killedBy?: "watchdog" | "user" | "budget" | "lead";
 }
 
 export interface RunOptions {
@@ -602,6 +602,10 @@ export class Runtime {
         // M-4: a budget stop stays an ABORT so team mode parks the task as pending — resumable once
         // the budget is raised — while the reason rides along for the lead/user.
         res = { ...res, error: res.error ?? `budget: ${info.stalledReason ?? "exceeded"}` };
+      } else if (info.killedBy === "lead" && res.status === "aborted") {
+        // Step 4: a lead abort (reassign / abort_worker) also stays an ABORT so the task parks as
+        // pending and stays re-claimable — deliberately NOT an auto-retry like a watchdog/user kill.
+        res = { ...res, error: res.error ?? `lead: ${info.stalledReason ?? "aborted by lead"}` };
       } else if (info.killedBy && res.status === "aborted") {
         res = { ...res, status: "failed", error: `${info.killedBy === "watchdog" ? "stalled" : "killed"}: ${info.stalledReason ?? "no reason"}` };
       }
@@ -728,12 +732,12 @@ export class Runtime {
   }
 
   /** Kill one running worker (reported as a failure so team mode retries it). */
-  killWorker(label: string, reason = "killed by user"): boolean {
+  killWorker(label: string, reason = "killed by user", by: "user" | "lead" = "user"): boolean {
     const w = this.findWorker(label);
     if (!w || w.status !== "running") return false;
     const ctl = this.controllers.get(w.id);
     if (!ctl) return false;
-    w.killedBy = "user";
+    w.killedBy = by;
     w.stalledReason = reason;
     ctl.abort();
     return true;
