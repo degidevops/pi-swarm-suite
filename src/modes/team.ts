@@ -802,6 +802,7 @@ export function teamTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeof
     promptGuidelines: [
       "With swarm_team, split work along module boundaries, declare deps, and give each task a `files` scope so teammates cannot collide. In a long-lived interactive session, PREFER action=run with background:true — the lead stays free and is woken when the run settles or a teammate needs it urgently, instead of being trapped in a blocking call. In a one-shot session (pi -p) your turn ending ends the process and the run is lost, so run in the foreground there. Agents never merge: tell the user to run /swarm merge <team> after review.",
       "swarm_team plan mode: approving a task plan (action=approve) does not start work — immediately call action=run again to continue the team.",
+      "Supervising a background team: a wake carries an inspection packet (summary + the worker's task-branch diff). Inspect it, then climb the intervention ladder only as far as needed — 1) steer with action=message, 2) action=reassign to hand the task to a scope-matching mate, 3) action=abort_worker to stop a stuck worker (its task parks as pending, no auto-retry). Merging stays the user's call.",
     ],
     parameters: TeamParams,
     prepareArguments: prepareTeamArgs as never,
