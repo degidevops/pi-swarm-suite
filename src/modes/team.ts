@@ -5,6 +5,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { CHILD_TOOL_NAMES, type Runtime } from "../runtime.ts";
 import { addUsage, type Usage, type WorkerResult } from "../types.ts";
 import { TaskStore, type TaskRecord, taskClaimableBy } from "../core/tasks.ts";
+import { makeWakeCoalescer } from "../core/supervision.ts";
 import { clearAllPresence } from "../core/presence.ts";
 import { Mailbox, type MailMessage, MESSAGE_KINDS, formatMessages, isMessageKind } from "../core/mailbox.ts";
 import { type Teammate, TEAM_PROTOCOL, renderOrgChart, resolveRecipient, validateOrg } from "../core/org.ts";
@@ -341,6 +342,14 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
     for (const m of mates) wake(m);
   }, 600);
 
+  // Supervision wakes (SPEC.md Step 2): nudge the background lead at checkpoints so it can inspect
+  // workers directly instead of waiting blindly. Coalesced per kind (reuses the wake cooldown) so a
+  // busy team cannot storm the lead. A foreground lead just queues these (triggerTurn fires only idle).
+  const supervisionAllow = makeWakeCoalescer(Math.max(0, cfg.wake?.cooldownSec ?? 30) * 1000);
+  const supervisionWake = (kind: string, text: string): void => {
+    if (supervisionAllow(kind)) rt.alert("supervision", team.name, text, false, true);
+  };
+
   const executeTask = async (mate: TeamFile["teammates"][number], task: TaskRecord): Promise<void> => {
     const agent = rt.agentFor(mate, `inline:${mate.name}`);
     const teamCtx = { dir, mate: mate.name };
@@ -360,6 +369,7 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
       if (res.status !== "ok") return void store.fail(task.id, `planning failed: ${res.error ?? "unknown"}`);
       store.update(task.id, { status: "awaiting_approval", plan: res.output, owner: undefined });
       appendLog(log, "plan_ready", { task: task.id, mate: mate.name });
+      supervisionWake("plan_ready", `Team ${team.name}: task ${task.id} (${task.subject}) by ${mate.name} has a plan awaiting your approval. Review with swarm_team({ action: "status", name: "${team.name}" }), then approve or revise.`);
       return;
     }
 
@@ -627,6 +637,7 @@ async function runTeam(rt: Runtime, team: TeamFile, signal: AbortSignal | undefi
           usage: res.usage ? { input: res.usage.input, output: res.usage.output, cost: res.usage.cost, turns: res.usage.turns } : undefined,
         });
         appendLog(log, "task_completed", { task: task.id, mate: mate.name, branch: keepBranch ? branch : null, attempts: attempt });
+        supervisionWake("task_completed", `Team ${team.name}: task ${task.id} (${task.subject}) by ${mate.name} completed (branch ${keepBranch ? branch : "—"}). Inspect with /swarm tail ${team.name} ${task.id} or swarm_team({ action: "status", name: "${team.name}" }).`);
         return;
       }
       store.fail(task.id, lastError || "failed");
