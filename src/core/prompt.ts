@@ -87,7 +87,7 @@ export function buildSwarmSection(competitors: readonly string[], customRolesOnl
     "- Workers cannot see this conversation. Every task must be self-contained: full context, file paths, acceptance criteria.",
     "- Never assign overlapping files to parallel tasks. Tasks that write files need isolation: worktree:true in delegate/workflow, or swarm_team (worktrees on by default).",
     "- Agents never merge branches. After a team run, tell the user to review and run /swarm merge <team>.",
-    "- background:true only pays off in a long-lived interactive session (you are notified when the run settles). In a one-shot session (pi -p) your turn ending ends the process and the run is lost — there, run in the foreground (blocking).",
+    "- In a long-lived interactive session, prefer background:true for swarm_team run — the lead stays free and is woken when the run settles or a teammate needs it urgently. In a one-shot session (pi -p) your turn ending ends the process and the run is lost — there, run in the foreground (blocking).",
     "- Check /swarm cost before scaling up; a budget stops runs automatically and unfinished work stays resumable.",
     "- If a swarm tool call fails, read the error — it names the keys that arrived and which are missing. Never repeat an identical failing call: after a few repeats the run is aborted automatically. Fix the arguments or switch to the inline role form.",
     "- Roles for swarm_team teammates and swarm_workflow stages: `agent: \"<role-name>\"` (a defined role) or `systemPrompt: \"<prompt>\"` + `tools: [...]` (inline). The inline prompt field on a swarm_delegate task is `role`.",

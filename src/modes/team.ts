@@ -769,7 +769,7 @@ export function teamTool(getRt: (cwd: string) => Runtime): ToolDefinition<typeof
     promptSnippet:
       'swarm_team({ action: "create", name: "feature-x", teammates: [{ name: "impl", systemPrompt: "You implement features. Cite file:line.", tools: ["read","edit","write"] }], tasks: [{ subject: "…", description: "…", files: ["src/x/**"] }] })',
     promptGuidelines: [
-      "With swarm_team, split work along module boundaries, declare deps, and give each task a `files` scope so teammates cannot collide. Use background:true only in long-lived interactive sessions; in a one-shot session (pi -p) your turn ending ends the process and the run is lost — there, run in the foreground. Agents never merge: tell the user to run /swarm merge <team> after review.",
+      "With swarm_team, split work along module boundaries, declare deps, and give each task a `files` scope so teammates cannot collide. In a long-lived interactive session, PREFER action=run with background:true — the lead stays free and is woken when the run settles or a teammate needs it urgently, instead of being trapped in a blocking call. In a one-shot session (pi -p) your turn ending ends the process and the run is lost, so run in the foreground there. Agents never merge: tell the user to run /swarm merge <team> after review.",
       "swarm_team plan mode: approving a task plan (action=approve) does not start work — immediately call action=run again to continue the team.",
     ],
     parameters: TeamParams,
