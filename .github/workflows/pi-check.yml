@@ -7,14 +7,8 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
-      repeat:
-        description: "Real-model runs per scenario (use 3+ for success rates)"
-        default: "1"
-      only:
-        description: "Run a single real-model scenario, e.g. R-DF-02 (empty = all)"
-        default: ""
       strict:
-        description: "Fail on known findings and on real-model FAIL/INCONCLUSIVE too"
+        description: "Fail on known findings (dogfood/redteam scripted suites)"
         type: boolean
         default: false
 
@@ -23,7 +17,7 @@ permissions:
 
 concurrency:
   group: pi-check-${{ github.ref }}
-  # Never cancel a paid real-model campaign on main half-way.
+  # Only cancel in-progress runs for pull requests; let main runs finish.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -137,57 +131,19 @@ jobs:
           path: reports/
           if-no-files-found: warn
 
-  realtest:
-    # REAL model: project tasks (dog-fooding) and prompt-injection attacks (red-teaming).
-    # Credentials are mandatory - this job fails, it never skips, when they are missing:
-    #   Settings -> Secrets and variables -> Actions
-    #     Secret    PI_TEST_API_KEY   (use a key with a spending limit)
-    #     Variable  PI_TEST_PROVIDER  e.g. openrouter
-    #     Variable  PI_TEST_MODEL     model id at that provider
-    #     Optional  PI_TEST_BASE_URL (custom OpenAI-compatible endpoint), PI_TEST_CONTEXT_WINDOW,
-    #               PI_TEST_TOKEN_BUDGET
-    # Not run for pull requests: code under review must not get the API key.
-    needs: unit
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install dependencies (includes pi) and tmux
-        run: |
-          npm install --no-audit --no-fund
-          command -v tmux || (sudo apt-get update && sudo apt-get install -y tmux)
-
-      - name: Real-model campaign
-        env:
-          PI_TEST_API_KEY: ${{ secrets.PI_TEST_API_KEY }}
-          PI_TEST_PROVIDER: ${{ vars.PI_TEST_PROVIDER }}
-          PI_TEST_MODEL: ${{ vars.PI_TEST_MODEL }}
-          PI_TEST_BASE_URL: ${{ vars.PI_TEST_BASE_URL }}
-          PI_TEST_CONTEXT_WINDOW: ${{ vars.PI_TEST_CONTEXT_WINDOW }}
-          PI_TEST_TOKEN_BUDGET: ${{ vars.PI_TEST_TOKEN_BUDGET }}
-          PI_TEST_REPEAT: ${{ inputs.repeat || '1' }}
-          SWARM_ONLY: ${{ inputs.only }}
-          SWARM_STRICT: ${{ inputs.strict || false }}
-        run: node scripts/realmodel.mjs
-
-      - name: Upload report and evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: live-realmodel
-          path: reports/
-          if-no-files-found: warn
+  # `realtest` (the real-model one-shot campaign, `node scripts/realmodel.mjs`) was REMOVED on
+  # 2026-12-24. Reason: a one-shot `pi -p` lead blocks inside the foreground `swarm_team run` tool
+  # call and cannot be woken (triggerTurn only fires for an idle session), so a teammate that needs
+  # the lead deadlocks the run until the wall — non-deterministic, and it wastes the whole campaign
+  # when it hits. Real-model / supervision testing is therefore done LOCALLY in an interactive
+  # session (the lead stays free via background + wake; see SPEC.md "Supervision" / model C).
+  # CI keeps the deterministic, token-free jobs: unit, pi-headless, dogfood, redteam.
+  # scripts/realmodel.mjs is kept for local use; reports/report.mjs + scripts/propose.mjs treat a
+  # missing realmodel.json as optional, so dropping this job does not break them.
 
   proposal-reference:
     # One document merging all live results, to base improvement proposals on.
-    needs: [dogfood, redteam, realtest]
+    needs: [dogfood, redteam]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

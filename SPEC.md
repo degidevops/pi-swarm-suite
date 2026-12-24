@@ -86,6 +86,10 @@ packet + the intervention ladder.
 - **No** wall-clock abort as the primary mechanism (user rejected); abort only as a safe-resumable
   last resort (Q4).
 - One-shot stays foreground/batch (Q6).
+- **Real-model testing is local-interactive, not a CI gate.** The one-shot real-model campaign was
+  removed from CI on 2026-12-24 (a `pi -p` lead blocks in the foreground run and cannot be woken →
+  deadlock). This design (model C) targets **interactive** sessions; CI runs deterministic checks
+  only. See `docs/ROADMAP.md` "Verification status".
 - Safe-resumable aborts: task → pending (resumable), per *"Resume Means Resume"* (arXiv 2608.03836);
   note *"Stop Means Stop"* (arXiv 2607.14166) shows abort/timeout primitives are often **not**
   enforced — so the design prefers supervision + resumable state over relying on hard aborts.

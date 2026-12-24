@@ -6,8 +6,12 @@ Revised after audit (2026-12-24): added Step 4 (intervention mechanisms — the 
 session-detection dependency called out in Step 1.
 
 **State / prereqs**
-- Fix A (scope-aware claiming) committed locally as `a9b0063`, **UNPUSHED**.
+- Fix A (scope-aware claiming) committed + pushed as `a9b0063`; supervision docs as `0ead666`.
 - **Constraint: do NOT push** without an explicit user request + confirmation.
+- **CI change (2026-12-24):** the `realtest` one-shot job was removed from
+  `.github/workflows/pi-check.yml` (one-shot deadlock risk). Real-model / supervision testing is
+  **local-interactive**; CI keeps deterministic jobs (unit / pi-headless / dogfood / redteam).
+  Steps 1–6 below target interactive sessions.
 - Work in small verified steps; run `npm run check` between steps.
 
 ---

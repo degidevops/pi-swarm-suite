@@ -4,6 +4,7 @@
 - Typecheck clean; the suite is green in CI (unit, real-git worktree/merge/queue flows, end-to-end runs against a scripted fake `pi` that speaks pi's documented JSON and RPC protocols, scheduler/ledger/wake regression tests; tmux-real runs when tmux is installed).
 - Loads in real pi (v1.6.0) in all three roles (parent, teammate child, plain child) and `/swarm` is exposed in real `pi --mode rpc`.
 - **Real-model shakedown:** verified against `nvidia/nemotron-3.5-super-vl-120b-a12b` via `pi install ./`. `swarm_delegate`, `swarm_team action=create`, `swarm_team action=run`, git worktrees/commits/merges all work end-to-end with real model traffic.
+- **CI approach (2026-12-24):** the real-model one-shot campaign job (`realtest`) was **removed** from `.github/workflows/pi-check.yml`. A one-shot `pi -p` lead blocks inside the foreground `swarm_team run` tool call and cannot be woken (`triggerTurn` only fires for an idle session), so a teammate that needs the lead deadlocks the run until the wall — non-deterministic, and it wastes the whole campaign. **Real-model / supervision testing is done locally in an interactive session** (the lead stays free via background + wake — see `SPEC.md`); CI keeps the deterministic token-free jobs (unit, pi-headless, dogfood, redteam). `scripts/realmodel.mjs` remains for local use; `scripts/report.mjs` + `scripts/propose.mjs` treat a missing `realmodel.json` as optional.
 
 ## Done (v0.2.0)
 - Shared runtime for all modes; one widget, one skill, unique tool names.
