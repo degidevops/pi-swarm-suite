@@ -140,16 +140,27 @@ export default function swarmSuite(pi: ExtensionAPI): void {
    * Worker health alerts. The user always sees them; the lead agent is also told when a worker was stopped
    * as stalled (so it can re-plan or steer) — "quiet" is only a warning and stays out of the model's context.
    */
-  const notifyAlert = (a: { kind: "quiet" | "stalled" | "recovered" | "message"; label: string; text: string; urgent?: boolean }) => {
+  const notifyAlert = (a: { kind: "quiet" | "stalled" | "recovered" | "message" | "supervision"; label: string; text: string; urgent?: boolean; wake?: boolean }) => {
     try {
-      uiCtx?.ui.notify(`swarm: ${a.text}`, a.kind === "recovered" || a.kind === "message" ? "info" : "warning");
+      uiCtx?.ui.notify(`swarm: ${a.text}`, a.kind === "recovered" || a.kind === "message" || a.kind === "supervision" ? "info" : "warning");
     } catch {
       /* ui may be gone */
     }
     if (a.kind === "message") {
       // Teammates talking to the lead: a blocker/question wakes the lead up, FYIs just queue.
       try {
-        pi.sendMessage({ customType: "swarm-message", content: `[swarm team] ${a.text}`, display: true, details: { label: a.label } }, { triggerTurn: a.urgent === true, deliverAs: "followUp" });
+        pi.sendMessage({ customType: "swarm-message", content: `[swarm team] ${a.text}`, display: true, details: { label: a.label } }, { triggerTurn: a.urgent === true || a.wake === true, deliverAs: "followUp" });
+      } catch {
+        /* best-effort */
+      }
+      return;
+    }
+    if (a.kind === "supervision") {
+      // Team checkpoint / anomaly (task done, plan ready, gate fail, scope violation, stuck): wake the
+      // lead so it can inspect the worker directly and intervene (supervision design — SPEC.md Step 2).
+      // Wakes unless explicitly suppressed; upstream coalescing keeps a busy team from storming the lead.
+      try {
+        pi.sendMessage({ customType: "swarm-supervision", content: `[swarm supervision] ${a.text}`, display: true, details: { label: a.label, kind: a.kind } }, { triggerTurn: a.wake !== false, deliverAs: "followUp" });
       } catch {
         /* best-effort */
       }
@@ -157,7 +168,7 @@ export default function swarmSuite(pi: ExtensionAPI): void {
     }
     if (a.kind !== "stalled") return;
     try {
-      pi.sendMessage({ customType: "swarm-alert", content: `[swarm monitor] ${a.text}`, display: true, details: { label: a.label, kind: a.kind } }, { triggerTurn: false, deliverAs: "followUp" });
+      pi.sendMessage({ customType: "swarm-alert", content: `[swarm monitor] ${a.text}`, display: true, details: { label: a.label, kind: a.kind } }, { triggerTurn: a.wake === true, deliverAs: "followUp" });
     } catch {
       /* best-effort */
     }

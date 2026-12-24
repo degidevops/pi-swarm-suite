@@ -123,8 +123,8 @@ export class Runtime {
   sessionModel?: string;
   onChange: () => void = () => undefined;
   onJobDone: (job: Job) => void = () => undefined;
-  /** Fired when a worker goes quiet, is killed as stalled, or recovers. The extension forwards it to the user and the lead agent. */
-  onAlert: (a: { kind: "quiet" | "stalled" | "recovered" | "message"; label: string; text: string; urgent?: boolean }) => void = () => undefined;
+  /** Fired when a worker goes quiet, is killed as stalled, recovers, or a team supervision event fires (checkpoint/anomaly). The extension forwards it to the user and the lead agent — waking the lead when `wake` is set (supervision design, SPEC.md Step 2). */
+  onAlert: (a: { kind: "quiet" | "stalled" | "recovered" | "message" | "supervision"; label: string; text: string; urgent?: boolean; wake?: boolean }) => void = () => undefined;
   private shutdown = new AbortController();
   private live = new Map<string, { steer(text: string): boolean; probe(timeoutMs?: number): Promise<ProbeResult> }>();
   private nextId = 1;
@@ -620,9 +620,9 @@ export class Runtime {
     }
   }
 
-  alert(kind: "quiet" | "stalled" | "recovered" | "message", label: string, text: string, urgent = false): void {
+  alert(kind: "quiet" | "stalled" | "recovered" | "message" | "supervision", label: string, text: string, urgent = false, wake = false): void {
     try {
-      this.onAlert({ kind, label, text, urgent });
+      this.onAlert({ kind, label, text, urgent, wake });
     } catch {
       /* alert delivery must never break a run */
     }
