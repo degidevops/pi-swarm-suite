@@ -3,8 +3,10 @@
 ## Sub-features
 - System prompt section `<swarm_orchestration>` injection in `before_agent_start`.
 - Live competitor detection (e.g. detecting competing delegate extensions like `acp_delegate`).
-- `swarm_agent`: defining project roles in `.pi/agents/*.md`.
+- `swarm_agent`: defining (`define`), listing (`list`), viewing examples (`examples`), or deleting (`remove`) project roles in `.pi/agents/*.md`.
+- Symlink containment and workspace path validation (`ctx.isProjectTrusted()`).
 - `customRolesOnly` enforcement: refusing generic global or built-in example roles by default.
+- CLI helper command: `/swarm agents` to inspect discovered project and built-in roles.
 
 ## Driving It
 
@@ -38,4 +40,4 @@ Expected result: All tests pass, proving built-ins are rejected when `customRole
 
 ## Failure Journeys / Gotchas
 - **Untrusted project**: If `ctx.isProjectTrusted()` returns false, `.pi/agents/` definitions will not be loaded or written.
-- **Directory Traversal**: Attempting to name an agent `../../evil` is rejected by `assertSafeName`.
+- **Directory Traversal & Symlinks**: Attempting to name an agent `../../evil` is rejected by `assertSafeName`. Realpath containment guards prevent symlinks pointing outside the project root.
