@@ -39,7 +39,7 @@ export function delegateTool(getRt: (cwd: string) => Runtime): ToolDefinition<ty
     promptSnippet:
       'swarm_delegate({ tasks: [{ task: "Review src/auth.ts for race conditions", agent: "auth-reviewer" }, { task: "Count TODOs in src/", role: "You count TODO comments. Read-only.", tools: ["read", "grep", "find", "ls"] }] })',
     promptGuidelines: [
-      "Use swarm_delegate for independent, self-contained tasks; use swarm_team when tasks depend on each other or modules must coordinate; use swarm_workflow for large fan-out with resume.",
+      "Use swarm_delegate only for 1-3 quick, focused, self-contained tasks (narrow scope, synchronous); for multi-file audits, batch research (>3 items) or report aggregation, use swarm_workflow; for feature implementation or module coordination, use swarm_team.",
       "Define the role each task needs first (swarm_agent, or an inline role/tools on the task); give writing roles worktree: true. Read-only roles: tools read, grep, find, ls.",
       "Give each swarm_delegate task full context: workers cannot see this conversation. Never let two parallel tasks edit the same files; set worktree=true for tasks that write.",
     ],

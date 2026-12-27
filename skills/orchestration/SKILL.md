@@ -9,9 +9,9 @@ One extension: `swarm_agent` defines the roles, three tools run them. Pick by ta
 
 | Situation | Tool |
 |---|---|
-| Independent, self-contained tasks (research, review, tests) | `swarm_delegate` (parallel; `chain: true` for a pipeline) |
-| Dependent tasks, modules built in order, code that must be merged | `swarm_team` |
-| Many items (files/modules) then reduce / cold-verify; runs that must survive interruption | `swarm_workflow` |
+| 1–3 quick, self-contained checks or isolated edits (narrow scope, synchronous) | `swarm_delegate` (parallel; `chain: true` for a pipeline) |
+| Multi-file audits, batch investigations (>3 items), or fan-out requiring an aggregated report | `swarm_workflow` (Stage 1: `fanout`, Stage 2: `single` / reduce; `background: true`) |
+| Dependent tasks, modules built in order, code that must be merged | `swarm_team` (`background: true` in interactive sessions) |
 | One small task | Do it yourself; do not spawn workers |
 
 ## Roles: you build them, per project
