@@ -26,7 +26,7 @@ This skill formally verifies that `pi-swarm-suite`'s merge queue guarantees tran
 - **Config**: `<skills dir>/verify-formal-merge-queue/formal/MergeQueue.cfg`
 - **Broken Variant (Falsification check)**: `<skills dir>/verify-formal-merge-queue/formal/MergeQueueBroken.tla`
 - **Checker**: TLC2 (TLA+ Model Checker, OpenJDK 25+, `tla2tools.jar`)
-- **Last Synced Commit**: `52f97ce`
+- **Last Synced Commit**: `3227525`
 
 ## Bounds & Assumptions
 
