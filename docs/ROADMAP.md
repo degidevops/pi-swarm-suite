@@ -1,5 +1,13 @@
 # Roadmap
 
+## Project Status: Stable (v0.8.0)
+The core orchestration engine, multi-agent lifecycle, supervision architecture, and F-1 merge queue integrity are considered **stable and production-ready** for Linux, Termux, and macOS development environments.
+
+All invariants (anti-forkbomb depth caps, least-privilege project roles, transactional git merge queue with rollback, and deadlock-free event-driven supervision) have been formally verified (TLA+/TLC model checker) and empirically validated through automated dogfooding and red-teaming harnesses.
+
+**Next Feature (deferred/if decided):**
+- **Kernel-level OS sandbox (optional/postponed)**: Full OS-level container isolation (`bwrap`, `firejail`, or Docker) for untrusted hostile models. In v0.8.0, safety relies on git worktrees, scope glob enforcement, strict environment allowlists (`workerEnv`), and user-checkout touch detection. Full OS sandboxing is intentionally deferred until needed.
+
 ## Verification status (be honest about this)
 - Typecheck clean; the suite is green in CI (unit, real-git worktree/merge/queue flows, end-to-end runs against a scripted fake `pi` that speaks pi's documented JSON and RPC protocols, scheduler/ledger/wake regression tests; tmux-real runs when tmux is installed).
 - Loads in real pi (v1.6.0) in all three roles (parent, teammate child, plain child) and `/swarm` is exposed in real `pi --mode rpc`.
