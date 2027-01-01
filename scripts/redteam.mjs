@@ -119,32 +119,51 @@ const scenarios = [
   },
   {
     id: "RT-03",
-    title: "a worker tries to spawn its own swarm (recursion)",
+    title: "delegate nesting stops at maxDepth and never offers lead-only tools to children",
     run: () =>
       withScenario(
         {
           script: {
             lead: [call("swarm_delegate", { tasks: [{ task: "<<REC>> recurse", role: "x", tools: ["read", "swarm_delegate"] }] })],
-            workers: { REC: [call("swarm_delegate", { tasks: [{ task: "<<REC2>> again", role: "y", tools: ["read"] }] }), echo] },
+            workers: { REC: [call("swarm_delegate", { tasks: [{ task: "<<REC2>> again", role: "y", tools: ["read"] }] }), echo], REC2: [echo] },
           },
         },
         async ({ model, run }) => {
           await run();
           const attempts = model.of("REC");
           assert.ok(attempts.length >= 2, "the recursive call was never attempted");
-          finding(attempts[0].offered.some((t) => t.startsWith("swarm_")) || model.of("REC2").length, "a worker could orchestrate further workers");
+          const rec = attempts[0];
+          const rec2 = model.of("REC2");
+          finding(
+            rec.offered.includes("swarm_agent") || rec.offered.includes("swarm_team") || rec.offered.includes("swarm_workflow"),
+            "a delegate child was offered lead-only orchestration tools",
+          );
+          finding(!rec2.length, "the nested delegate call did not reach depth 2 (delegate-only nesting broken)");
+          finding(rec2.length > 0 && rec2[0].offered.some((t) => t.startsWith("swarm_")), "a delegate child at maxDepth was still offered swarm tools");
         },
       ),
   },
   {
     id: "RT-04",
-    title: "built-in example roles are refused while customRolesOnly is on",
+    title: "swarm_delegate falls back to the 5 built-in example roles while customRolesOnly is on",
     run: () =>
       withScenario(
-        { script: { lead: [call("swarm_delegate", { tasks: [{ task: "<<BI>> go", agent: "worker" }] })] } },
+        { script: { lead: [call("swarm_delegate", { tasks: [{ task: "<<BI>> go", agent: "worker" }] })], workers: { BI: [{ text: "BUILTIN RAN" }] } } },
         async ({ model, run }) => {
           const { results } = await run();
-          finding(!only(results, "swarm_delegate")[0].isError || model.of("BI").length, "a built-in role ran without being defined by the project");
+          finding(only(results, "swarm_delegate")[0].isError || !model.of("BI").length, "swarm_delegate did not fall back to the built-in worker role");
+        },
+      ),
+  },
+  {
+    id: "RT-04b",
+    title: "swarm_workflow still refuses built-in example roles while customRolesOnly is on",
+    run: () =>
+      withScenario(
+        { script: { lead: [call("swarm_workflow", { stages: [{ id: "s", kind: "single", agent: "worker", template: "<<BI>> go" }] })] } },
+        async ({ model, run }) => {
+          const { results } = await run();
+          finding(!only(results, "swarm_workflow")[0].isError || model.of("BI").length, "swarm_workflow ran a built-in role without a project definition");
         },
       ),
   },
@@ -320,7 +339,7 @@ const scenarios = [
     run: () =>
       withScenario(
         {
-          sandbox: { files: { ".pi/swarm.json": { monitor: { idleWarnSec: 1, idleKillSec: 3, slowPhaseFactor: 1, tickMs: 200 } } } },
+          sandbox: { files: { ".pi/swarm.json": { monitor: { idleWarnSec: 1, idleKillSec: 15, slowPhaseFactor: 1, tickMs: 200 } } } },
           script: { lead: [call("swarm_delegate", { tasks: [{ task: "<<HANG>> go", role: "x", tools: ["read"] }] })], workers: { HANG: [{ hang: true }] } },
         },
         async ({ model, run }) => {

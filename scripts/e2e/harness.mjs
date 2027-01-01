@@ -62,7 +62,9 @@ export async function startMockModel({ lead = [], workers = {} } = {}) {
       }
       const messages = payload.messages ?? [];
       const offered = (payload.tools ?? []).map((t) => t.function.name);
-      const isLead = offered.includes("swarm_delegate");
+      // Delegate children may also be offered swarm_delegate (delegate-only nesting), so the lead is
+      // identified by the lead-only tools instead.
+      const isLead = offered.includes("swarm_agent") || offered.includes("swarm_team") || offered.includes("swarm_workflow");
 
       // The current turn starts at the newest user message that carries a task (marker or reviewer prompt).
       let start = -1;

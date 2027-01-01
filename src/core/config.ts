@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import type { BudgetLimit, SwarmConfig } from "../types.ts";
+import type { BudgetLimit, DelegateConfig, SwarmConfig } from "../types.ts";
 import type { MonitorConfig } from "./monitor.ts";
 
 export const HARD_MAX_CONCURRENCY = 16;
@@ -15,6 +15,7 @@ export const DEFAULT_CONFIG: SwarmConfig = {
   customRolesOnly: true,
   reviewPolicy: "strict",
   mergePolicy: "stop",
+  delegate: { idleTimeoutMin: 5, asyncTimeoutMin: 30, syncTimeoutMin: 5, maxDepth: 2, notifyIfRead: "skip", fleetShortcut: "" },
   // N-3: idle residents may be woken for mail at most maxPerMate times per run,
   // and never more often than cooldownSec seconds apart.
   wake: { maxPerMate: 6, cooldownSec: 30 },
@@ -47,6 +48,34 @@ function parseBudget(raw: unknown, prefix: string, warnings: string[]): BudgetLi
     else warnings.push(`${prefix}.wallSec must be a positive number`);
   }
   return out.usd !== undefined || out.tokens !== undefined || out.turns !== undefined || out.wallSec !== undefined ? out : undefined;
+}
+
+/** Validate the `delegate` block of swarm.json. Never throws; reports problems as warnings. */
+export function parseDelegateConfig(raw: unknown): { config: Partial<DelegateConfig>; warnings: string[] } {
+  const warnings: string[] = [];
+  const config: Partial<DelegateConfig> = {};
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return { config, warnings: ["delegate must be an object { idleTimeoutMin?, asyncTimeoutMin?, syncTimeoutMin?, maxDepth?, notifyIfRead?, fleetShortcut? }"] };
+  }
+  const r = raw as Record<string, unknown>;
+  for (const k of ["idleTimeoutMin", "asyncTimeoutMin", "syncTimeoutMin"] as const) {
+    if (r[k] === undefined) continue;
+    if (typeof r[k] === "number" && Number.isFinite(r[k] as number) && (r[k] as number) >= 0) config[k] = r[k] as number;
+    else warnings.push(`delegate.${k} must be a number >= 0 (0 disables)`);
+  }
+  if (r.maxDepth !== undefined) {
+    if (typeof r.maxDepth === "number" && Number.isFinite(r.maxDepth) && r.maxDepth >= 1) config.maxDepth = Math.min(Math.floor(r.maxDepth), 8);
+    else warnings.push("delegate.maxDepth must be a number >= 1");
+  }
+  if (r.notifyIfRead !== undefined) {
+    if (r.notifyIfRead === "skip" || r.notifyIfRead === "always") config.notifyIfRead = r.notifyIfRead;
+    else warnings.push('delegate.notifyIfRead must be "skip" or "always"');
+  }
+  if (r.fleetShortcut !== undefined) {
+    if (typeof r.fleetShortcut === "string") config.fleetShortcut = r.fleetShortcut.trim();
+    else warnings.push("delegate.fleetShortcut must be a string");
+  }
+  return { config, warnings };
 }
 
 /** Validate untrusted JSON into a partial config. Never throws; reports problems as warnings. */
@@ -87,6 +116,11 @@ export function parseConfig(raw: unknown): { config: Partial<SwarmConfig>; warni
       }
       if (out.maxPerMate !== undefined || out.cooldownSec !== undefined) config.wake = out;
     } else warnings.push("wake must be an object { maxPerMate?, cooldownSec? }");
+  }
+  if (r.delegate !== undefined) {
+    const parsed = parseDelegateConfig(r.delegate);
+    warnings.push(...parsed.warnings);
+    if (Object.keys(parsed.config).length) config.delegate = { ...DEFAULT_CONFIG.delegate, ...parsed.config };
   }
   if (r.resident !== undefined) {
     if (typeof r.resident === "object" && r.resident !== null && !Array.isArray(r.resident)) {
@@ -263,6 +297,7 @@ export function loadConfig(cwd: string, projectTrusted: boolean): { config: Swar
       ...parsed.config,
       models: { ...merged.models, ...(parsed.config.models ?? {}) },
       monitor: { ...(merged.monitor ?? {}), ...(parsed.config.monitor ?? {}) },
+      delegate: { ...merged.delegate, ...(parsed.config.delegate ?? {}) },
     };
   }
   return { config: merged, warnings };

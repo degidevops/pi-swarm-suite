@@ -6,7 +6,7 @@
  * message to be emitted, then kills pi and analyses what the model would actually see:
  *
  *   1. the extension loads without crashing
- *   2. the three swarm tools are listed (with usable, non-double-prefixed snippets)
+ *   2. all six swarm tools are listed (with usable, non-double-prefixed snippets)
  *   3. the <swarm_orchestration> system-prompt section is injected
  *   4. other delegation tools present in the same session (e.g. billion-context's
  *      acp_delegate) are detected, and the preference paragraph is active
@@ -153,10 +153,10 @@ function report(code, reason) {
 
   // 1. swarm tools listed?
   const toolsBlock = sawTools;
-  const swarmTools = ["swarm_agent", "swarm_delegate", "swarm_team", "swarm_workflow"];
+  const swarmTools = ["swarm_agent", "swarm_delegate", "swarm_delegate_wait", "swarm_delegate_cancel", "swarm_team", "swarm_workflow"];
   const missingTools = swarmTools.filter((t) => !new RegExp(`^- ${t}:`, "m").test(toolsBlock));
   if (missingTools.length) hard.push(`missing from <tools>: ${missingTools.join(", ")}`);
-  else say(`[ok] all three swarm tools listed in <tools> (~${estTokens(toolsBlock)} tokens)`);
+  else say(`[ok] all six swarm tools listed in <tools> (~${estTokens(toolsBlock)} tokens)`);
 
   // 2. no double prefix, snippets are examples?
   let prefixBug = false;

@@ -6,12 +6,24 @@ import { Runtime, type Job } from "./runtime.ts";
 import { loadConfig } from "./core/config.ts";
 import { discoverAgents } from "./core/agents.ts";
 import { agentTool } from "./modes/agent.ts";
-import { DEPTH_ENV, MATE_ENV, TEAM_DIR_ENV } from "./core/child.ts";
+import { DEPTH_ENV, DELEGATE_MAX_DEPTH_ENV, MATE_ENV, TEAM_DIR_ENV } from "./core/child.ts";
 import { formatLog, readLog } from "./core/eventlog.ts";
 import { registerChildTools } from "./child-tools.ts";
 import { CTL_ENV } from "./core/tmux-control.ts";
 import { installTmuxChild } from "./core/tmux-child.ts";
-import { delegateTool } from "./modes/delegate.ts";
+import { delegateCancelTool, delegateTool, delegateWaitTool } from "./modes/delegate.ts";
+import {
+  cancelDelegateRun,
+  delegateArtifactsLine,
+  delegateOutReadAt,
+  formatFleet,
+  getDelegateRun,
+  listDelegateRuns,
+  loadDelegateStatus,
+  markDelegateNotified,
+  markDelegateRead,
+  type DelegateRunSummary,
+} from "./core/delegate-runs.ts";
 import { listTeams, mergeTeam, teamLog, teamStatus, teamTool } from "./modes/team.ts";
 import { workflowTool } from "./modes/workflow.ts";
 import { assertSafeName, formatTokens, formatUsd, truncate } from "./core/util.ts";
@@ -24,6 +36,7 @@ const WIDGET_KEY = "swarm-suite";
 const CHILD_FLAG = Symbol.for("pi-swarm-suite.child-tools");
 const CTL_FLAG = Symbol.for("pi-swarm-suite.tmux-child");
 const SECTION_KEY = "swarm_orchestration";
+const NEST_FLAG = Symbol.for("pi-swarm-suite.child-delegate");
 
 const HELP = [
   "/swarm status               running workers (phase, idle time, health), jobs, cost",
@@ -33,6 +46,7 @@ const HELP = [
   "/swarm kill <label>         stop one stuck worker (reported as failed, so team tasks retry)",
   "/swarm tmux [on|off|kill]   every agent runs as a REAL pi in its own tmux window (tmux attach -t swarm-<project>); layout \"tiled\" shows all in one window",
   "/swarm jobs                 background jobs (team/workflow runs)",
+  "/swarm fleet [show|cancel]  background delegate runs (swarm_delegate): list, show artifacts, cancel",
   "/swarm cost | reset-cost    token/cost totals | clear the ledger",
   "/swarm doctor               environment diagnosis (tools, agents, config, conflicts)",
   "/swarm agents               discovered agents (tier, tools)",
@@ -85,7 +99,6 @@ async function abortPrompt(rt: Runtime, ctx: ExtensionContext, dash: DashboardCo
 export default function swarmSuite(pi: ExtensionAPI): void {
   const depth = Number(process.env[DEPTH_ENV] ?? "0") || 0;
 
-  // Inside a swarm child: no orchestration tools (no recursive swarms), only teammate messaging tools.
   if (depth >= 1) {
     // Worker running as a real interactive pi inside a tmux window: forward events / obey the lead.
     const ctlDir = process.env[CTL_ENV];
@@ -101,6 +114,48 @@ export default function swarmSuite(pi: ExtensionAPI): void {
       g[CHILD_FLAG] = true; // -e and an installed copy may both load this file in the child
       registerChildTools(pi, teamDirEnv, mate);
     }
+    // Delegate-only nesting: a delegate child may call swarm_delegate again until PI_SWARM_DELEGATE_MAX_DEPTH
+    // (default 2). Children never get swarm_team / swarm_workflow / swarm_agent.
+    const maxDepth = Number(process.env[DELEGATE_MAX_DEPTH_ENV] ?? "2");
+    if (Number.isInteger(maxDepth) && maxDepth <= 8 && depth < maxDepth && !g[NEST_FLAG]) {
+      g[NEST_FLAG] = true;
+      let childRt: Runtime | undefined;
+      let childCtx: ExtensionContext | undefined;
+      const getChildRt = (cwd: string): Runtime => {
+        if (!childRt || childRt.cwd !== cwd) {
+          const c = childCtx;
+          if (!c) throw new Error("swarm: session not initialised yet");
+          const trusted = c.isProjectTrusted();
+          const { config, warnings } = loadConfig(c.cwd, trusted);
+          config.delegate.maxDepth = maxDepth;
+          const runtime = new Runtime(c.cwd, config, trusted, depth);
+          runtime.childToolLimit = () => pi.getActiveTools();
+          runtime.agents = discoverAgents(c.cwd, trusted);
+          runtime.reloadAgents = () => discoverAgents(c.cwd, trusted);
+          runtime.extPath = ownPath();
+          if (c.model) runtime.sessionModel = `${c.model.provider}/${c.model.id}`;
+          if (warnings.length) c.ui.notify(`swarm: ${warnings.join("; ")}`, "warning");
+          childRt = runtime;
+        }
+        return childRt;
+      };
+      const childGuard = new ToolLoopGuard();
+      pi.on("session_start", async (_event, ctx) => {
+        childCtx = ctx;
+      });
+      pi.on("before_agent_start", async (event, ctx) => {
+        const tools = event.systemPromptOptions.selectedTools ?? [];
+        const customOnly = childRt?.config.customRolesOnly ?? true;
+        if (tools.some((t) => SWARM_TOOL_NAMES.has(t))) event.systemPromptOptions.sections[SECTION_KEY] = buildSwarmSection(detectCompetitorTools(tools), customOnly);
+        else delete event.systemPromptOptions.sections[SECTION_KEY];
+      });
+      pi.on("session_shutdown", async () => {
+        childRt?.abortAll("session shutdown");
+      });
+      pi.registerTool(withLoopGuard(delegateTool(getChildRt), childGuard));
+      pi.registerTool(withLoopGuard(delegateWaitTool(getChildRt), childGuard));
+      pi.registerTool(withLoopGuard(delegateCancelTool(getChildRt), childGuard));
+    }
     return;
   }
 
@@ -111,6 +166,9 @@ export default function swarmSuite(pi: ExtensionAPI): void {
   let activeTools: string[] = [];
   /** Foreign delegation tools detected in the last prompt (for the prompt section and /swarm doctor). */
   let competitorTools: string[] = [];
+  /** Delegate notifications that failed to send (retried on the next before_agent_start / agent_end). */
+  let pendingDelegateNotices: { runId: string; status: string; content: string; details: Record<string, unknown> }[] = [];
+  let shortcutRegistered = false;
 
   const refreshWidget = () => {
     if (timer) return;
@@ -174,6 +232,49 @@ export default function swarmSuite(pi: ExtensionAPI): void {
     }
   };
 
+  /** Background delegate run settled: wake the lead with the result (or queue it for recovery). */
+  const notifyDelegateDone = (summary: DelegateRunSummary) => {
+    const run = getDelegateRun(summary.runId);
+    const notifyIfRead = rt?.config.delegate.notifyIfRead ?? "skip";
+    if (notifyIfRead === "skip") {
+      if (run?.consumed) return;
+      const readAt = run?.readAt ?? delegateOutReadAt(summary.artifacts.out);
+      if (readAt !== undefined && summary.endedAt !== undefined && readAt >= summary.endedAt) return;
+    }
+    const head = `Background delegate run ${summary.runId} ${summary.status}${summary.reason ? ` (${summary.reason})` : ""}.`;
+    const body = summary.text ? `\n\n${truncate(summary.text, 12_000)}` : "";
+    const content = `${head}${body}\n\n${delegateArtifactsLine(summary.artifacts)}`;
+    const details = { runId: summary.runId, status: summary.status, results: summary.results, artifacts: summary.artifacts };
+    try {
+      pi.sendMessage({ customType: "swarm:delegate-notification", content, display: true, details }, { triggerTurn: true, deliverAs: "followUp" });
+      markDelegateNotified(summary.runId);
+    } catch (e) {
+      pendingDelegateNotices.push({ runId: summary.runId, status: summary.status, content, details });
+      try {
+        uiCtx?.ui.notify(`swarm: delegate result for ${summary.runId} queued (delivery failed: ${e instanceof Error ? e.message : String(e)}); retrying on the next turn`, "warning");
+      } catch {
+        /* ui may be gone */
+      }
+    }
+  };
+
+  /** Flush queued delegate results with a Recovery notice. */
+  const flushDelegateNotices = () => {
+    if (!pendingDelegateNotices.length) return;
+    const batch = [...pendingDelegateNotices];
+    const content = `Recovery notice: ${batch.length} earlier delegate result(s) were queued because delivery failed.\n\n${batch.map((n) => n.content).join("\n\n---\n\n")}`;
+    try {
+      pi.sendMessage(
+        { customType: "swarm:delegate-recovery", content, display: true, details: { runIds: batch.map((n) => n.runId) } },
+        { triggerTurn: true, deliverAs: "followUp" },
+      );
+      for (const n of batch) markDelegateNotified(n.runId);
+      pendingDelegateNotices = pendingDelegateNotices.filter((n) => !batch.includes(n));
+    } catch {
+      /* keep the queue for the next attempt */
+    }
+  };
+
   const build = (ctx: ExtensionContext): Runtime => {
     const trusted = ctx.isProjectTrusted();
     const { config, warnings } = loadConfig(ctx.cwd, trusted);
@@ -185,6 +286,7 @@ export default function swarmSuite(pi: ExtensionAPI): void {
     runtime.onChange = refreshWidget;
     runtime.onJobDone = notifyJob;
     runtime.onAlert = notifyAlert;
+    runtime.onDelegateDone = notifyDelegateDone;
     if (warnings.length) ctx.ui.notify(`swarm: ${warnings.join("; ")}`, "warning");
     return runtime;
   };
@@ -200,14 +302,37 @@ export default function swarmSuite(pi: ExtensionAPI): void {
   pi.on("session_start", async (_event, ctx) => {
     uiCtx = ctx;
     rt = build(ctx);
+    const key = rt.config.delegate.fleetShortcut?.trim();
+    if (key && !shortcutRegistered && typeof (pi as { registerShortcut?: unknown }).registerShortcut === "function") {
+      try {
+        pi.registerShortcut(key as never, {
+          description: "swarm: delegate fleet",
+          handler: async (c) => {
+            try {
+              c.ui.notify(formatFleet(listDelegateRuns(c.cwd)), "info");
+            } catch {
+              /* best-effort */
+            }
+          },
+        });
+        shortcutRegistered = true;
+      } catch (e) {
+        try {
+          ctx.ui.notify(`swarm: fleetShortcut "${key}" could not be registered: ${e instanceof Error ? e.message : String(e)}`, "warning");
+        } catch {
+          /* ignore */
+        }
+      }
+    }
   });
 
   // Teach the model the three modes, the built-in roles and — when other delegation tools
   // (e.g. billion-context's acp_delegate) are active — to prefer the swarm tools. Tool
   // descriptions alone lose against a competitor that injects a dedicated prompt section.
   pi.on("before_agent_start", async (event, ctx) => {
+    flushDelegateNotices();
     // Workers should follow the lead's model even after a mid-session model switch.
-    if (rt && ctx.model) rt.sessionModel = `${ctx.model.provider}/${ctx.model.id}`;
+    if (rt && ctx?.model) rt.sessionModel = `${ctx.model.provider}/${ctx.model.id}`;
     const tools = event.systemPromptOptions.selectedTools ?? [];
     const customOnly = rt?.config.customRolesOnly ?? true;
     activeTools = [...tools];
@@ -219,6 +344,20 @@ export default function swarmSuite(pi: ExtensionAPI): void {
       // Safety net: never leave a stale swarm section in the prompt when our tools are disabled.
       delete event.systemPromptOptions.sections[SECTION_KEY];
     }
+  });
+
+  pi.on("agent_end", async () => {
+    flushDelegateNotices();
+  });
+
+  // Track when the lead reads a delegate run's out.md directly: a run already read after it ended
+  // suppresses the duplicate notification (delegate.notifyIfRead = "skip", the default).
+  pi.on("tool_result", (event: unknown) => {
+    const e = event as { toolName?: string; input?: { path?: unknown } };
+    if (e?.toolName !== "read" || typeof e.input?.path !== "string") return;
+    const p = e.input.path;
+    const abs = path.isAbsolute(p) ? p : path.resolve(uiCtx?.cwd ?? rt?.cwd ?? process.cwd(), p);
+    markDelegateRead(abs);
   });
 
   pi.on("session_shutdown", async () => {
@@ -236,13 +375,15 @@ export default function swarmSuite(pi: ExtensionAPI): void {
   const leadGuard = new ToolLoopGuard();
   pi.registerTool(withLoopGuard(agentTool(getRt), leadGuard));
   pi.registerTool(withLoopGuard(delegateTool(getRt), leadGuard));
+  pi.registerTool(withLoopGuard(delegateWaitTool(getRt), leadGuard));
+  pi.registerTool(withLoopGuard(delegateCancelTool(getRt), leadGuard));
   pi.registerTool(withLoopGuard(teamTool(getRt), leadGuard));
   pi.registerTool(withLoopGuard(workflowTool(getRt), leadGuard));
 
   pi.registerCommand("swarm", {
-    description: "Swarm suite: status | jobs | cost | doctor | agents | teams | tasks | log | steer | merge | stop",
+    description: "Swarm suite: status | jobs | fleet | cost | doctor | agents | teams | tasks | log | steer | merge | stop",
     getArgumentCompletions: (prefix) => {
-      const subs = ["status", "monitor", "open", "say", "kill", "tmux", "jobs", "cost", "reset-cost", "doctor", "agents", "teams", "tasks", "log", "steer", "merge", "board", "tail", "attach", "stop", "help"];
+      const subs = ["status", "monitor", "open", "say", "kill", "tmux", "jobs", "fleet", "cost", "reset-cost", "doctor", "agents", "teams", "tasks", "log", "steer", "merge", "board", "tail", "attach", "stop", "help"];
       const hits = subs.filter((s) => s.startsWith(prefix.trim()));
       return hits.length ? hits.map((s) => ({ value: s, label: s })) : null;
     },
@@ -323,6 +464,67 @@ export default function swarmSuite(pi: ExtensionAPI): void {
                 ? jobs.map((j) => `${j.id} [${j.status}] ${j.name} ${Math.round(((j.endedAt ?? Date.now()) - j.startedAt) / 1000)}s`).join("\n")
                 : "No background jobs.",
             );
+            break;
+          }
+          case "fleet": {
+            const [action, runId] = rest;
+            if (!action) {
+              say(formatFleet(listDelegateRuns(runtime.cwd)));
+              break;
+            }
+            if (action === "show") {
+              if (!runId) throw new Error("usage: /swarm fleet show <runId>");
+              const live = getDelegateRun(runId);
+              const sf = live ? undefined : loadDelegateStatus(runtime.cwd, runId);
+              if (!live && !sf) {
+                say(`no delegate run "${runId}"`, "warning");
+                break;
+              }
+              if (live) {
+                say(
+                  [
+                    `${live.runId} [${live.status}]${live.reason ? ` (${live.reason})` : ""}`,
+                    `started: ${new Date(live.startedAt).toISOString()}`,
+                    live.endedAt ? `ended: ${new Date(live.endedAt).toISOString()}` : "",
+                    live.error ? `error: ${live.error}` : "",
+                    delegateArtifactsLine(live.artifacts),
+                    live.summary ? `\n${truncate(live.summary.text, 4000)}` : "",
+                  ]
+                    .filter(Boolean)
+                    .join("\n"),
+                );
+              } else if (sf) {
+                say(
+                  [
+                    `${sf.runId} [${sf.status}]${sf.reason ? ` (${sf.reason})` : ""}`,
+                    `started: ${new Date(sf.startedAt).toISOString()}`,
+                    sf.endedAt ? `ended: ${new Date(sf.endedAt).toISOString()}` : "",
+                    sf.error ? `error: ${sf.error}` : "",
+                    sf.artifacts ? delegateArtifactsLine(sf.artifacts) : "",
+                  ]
+                    .filter(Boolean)
+                    .join("\n"),
+                );
+              }
+              break;
+            }
+            if (action === "cancel") {
+              if (!runId) throw new Error("usage: /swarm fleet cancel <runId>");
+              const r = cancelDelegateRun(runId);
+              if (!r) {
+                const sf = loadDelegateStatus(runtime.cwd, runId);
+                say(
+                  sf
+                    ? `run ${runId} is ${sf.status}${sf.status === "running" ? " in another session (cancel from that session)" : " (nothing to cancel)"}`
+                    : `no delegate run "${runId}"`,
+                  "warning",
+                );
+                break;
+              }
+              say(r.already ? `run ${runId} already settled (${r.status})` : `cancelling run ${runId} (status: ${r.status})`);
+              break;
+            }
+            say(`unknown fleet action "${action}" — usage: /swarm fleet [show <runId> | cancel <runId>]`, "warning");
             break;
           }
           case "cost": {

@@ -22,7 +22,7 @@ const mate = process.env.PI_SWARM_MATE;
 const teamDir = process.env.PI_SWARM_TEAM_DIR;
 
 if (process.env.PI_FAKE_LOG) {
-  fs.appendFileSync(process.env.PI_FAKE_LOG, JSON.stringify({ mode, model, tools, depth: process.env.PI_SWARM_DEPTH, cwd: process.cwd(), mate, ext: flag("-e"), sys: sysFile ? fs.readFileSync(sysFile, "utf-8").slice(0, 40) : undefined }) + "\n");
+  fs.appendFileSync(process.env.PI_FAKE_LOG, JSON.stringify({ mode, model, tools, depth: process.env.PI_SWARM_DEPTH, cwd: process.cwd(), mate, ext: flag("-e"), sys: sysFile ? fs.readFileSync(sysFile, "utf-8").slice(0, 40) : undefined, session: flag("--session"), thinking: flag("--thinking") }) + "\n");
 }
 
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
@@ -125,6 +125,8 @@ if (mode === "rpc") {
   process.stdin.on("end", () => { aborted = true; setTimeout(() => process.exit(0), running ? 100 : 0); });
 } else {
   const task = argv[argv.length - 1].replace(/^Task: /, "");
+  const session = flag("--session");
+  if (session) fs.appendFileSync(session, JSON.stringify({ type: "message", message: { role: "user", content: task } }) + "\n", { mode: 0o600 });
   const r = await act(task, [], () => false);
   out(assistant(r.text, r.cost, r.error));
   process.exit(r.error ? 1 : 0);

@@ -62,9 +62,26 @@ export interface BudgetLimit {
   wallSec?: number;
 }
 
+export interface DelegateConfig {
+  /** Minutes without any worker activity before a delegate run fails with idle-timeout (0 disables). */
+  idleTimeoutMin: number;
+  /** Hard wall-clock timeout for background delegate runs in minutes (0 disables). */
+  asyncTimeoutMin: number;
+  /** Hard wall-clock timeout for synchronous delegate calls in minutes (0 disables). */
+  syncTimeoutMin: number;
+  /** Max delegate nesting depth in children (1 = children cannot delegate; default 2). */
+  maxDepth: number;
+  /** Background notification policy: "skip" suppresses it when the lead already read out.md, "always" always notifies. */
+  notifyIfRead: "skip" | "always";
+  /** Optional shortcut that opens the delegate fleet view; empty = none. */
+  fleetShortcut: string;
+}
+
 export interface SwarmConfig {
   /** Max parallel child pi processes. Hard-capped at 16. */
   maxConcurrency: number;
+  /** swarm_delegate behaviour: timeouts, nesting depth, notifications, fleet shortcut. */
+  delegate: DelegateConfig;
   /** Stop launching/abort workers once total cost reaches this many USD. Alias of budget.usd. */
   budgetUsd?: number;
   /** Run-level budget, persisted across sessions in .pi/swarm/ledger.jsonl. Checked before every worker launch.

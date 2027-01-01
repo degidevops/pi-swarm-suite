@@ -65,7 +65,7 @@ export function doctorReport(input: DoctorInput): string {
   out.push("swarm doctor — environment diagnosis");
   out.push("");
   out.push(`extension      pi-swarm-suite loaded${input.extPath ? ` from ${input.extPath}` : ""}${input.piVersion ? ` (pi ${input.piVersion})` : ""}`);
-  const own = ["swarm_agent", "swarm_delegate", "swarm_team", "swarm_workflow"];
+  const own = ["swarm_agent", "swarm_delegate", "swarm_delegate_wait", "swarm_delegate_cancel", "swarm_team", "swarm_workflow"];
   out.push(`swarm tools    ${own.join(", ")}${input.activeTools.length ? " (active in prompt)" : " (not seen in a turn yet — send a prompt first)"}`);
 
   const competitors = summarizeCompetitors(input.competitorTools);
@@ -97,7 +97,7 @@ export function doctorReport(input: DoctorInput): string {
   out.push(`agents         built-in: ${bySource.builtin.join(", ") || "(none)"}`);
   if (bySource.user.length) out.push(`               user (~/.pi/agent/agents): ${bySource.user.join(", ")}`);
   if (bySource.project.length) out.push(`               project (.pi/agents): ${bySource.project.join(", ")}`);
-  out.push(`               (${BUILT_IN_AGENTS.length} built-ins always available; user/project files override by name)`);
+  out.push(`               (${BUILT_IN_AGENTS.length} built-ins always available; user/project files override by name; swarm_delegate falls back to built-ins when no project role matches)`);
 
   const c = rt.config;
   out.push("");
@@ -107,6 +107,8 @@ export function doctorReport(input: DoctorInput): string {
       ? `${c.budget.tokens} tok`
       : "unlimited";
   out.push(`config         maxConcurrency=${c.maxConcurrency} · worktrees=${c.worktrees} · maxAttempts=${c.maxAttempts} · gates=${c.gates.length} · budget=${budgetTxt}`);
+  const d = c.delegate;
+  out.push(`               delegate: idleTimeoutMin=${d.idleTimeoutMin} asyncTimeoutMin=${d.asyncTimeoutMin} syncTimeoutMin=${d.syncTimeoutMin} maxDepth=${d.maxDepth} notifyIfRead=${d.notifyIfRead} fleetShortcut=${d.fleetShortcut || "(none)"}`);
   out.push(`               models: lead=${c.models.lead ?? "(default)"} worker=${c.models.worker ?? "(default)"} cheap=${c.models.cheap ?? "(default)"}`);
   const reviewTxt = c.reviewer
     ?? (c.reviewPolicy === "advisory"

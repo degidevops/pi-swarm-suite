@@ -79,11 +79,11 @@ describe("prompt snippets and guidelines", () => {
     }
   });
 
-  it("swarm_delegate snippet demonstrates a named custom role and an inline role", () => {
+  it("swarm_delegate snippet demonstrates a built-in role and an inline role", () => {
     const d = delegateTool(getRt);
     expect(d.promptSnippet).toContain("agent:");
+    expect(d.promptSnippet).toContain('"reviewer"');
     expect(d.promptSnippet).toContain("role:");
-    expect(d.promptSnippet).not.toContain('"reviewer"');
   });
 
   it("delegate guidelines tell the lead to define roles first", () => {
@@ -143,6 +143,13 @@ describe("swarm_orchestration prompt section", () => {
     expect(s).toContain("Tool preference");
     expect(s).toContain("acp_delegate");
     expect(s).toMatch(/Prefer the swarm_\* tools for delegation/);
+    expect(s).toContain("no swarm_agent setup is needed");
+  });
+
+  it("presents built-ins as ready to use on swarm_delegate without swarm_agent setup", () => {
+    const s = buildSwarmSection([]);
+    expect(s).toContain("Built-in agents work with no setup on swarm_delegate");
+    expect(s).toContain('agent: "reviewer"');
   });
 
   it("legacy mode (customRolesOnly:false) still presents built-ins as ready to use", () => {
@@ -210,8 +217,8 @@ describe("before_agent_start wiring", () => {
     expect(ev.systemPromptOptions.sections.swarm_orchestration).toBeUndefined();
   });
 
-  it("registers nothing inside a swarm child", () => {
-    process.env.PI_SWARM_DEPTH = "1";
+  it("registers nothing inside a swarm child at the max depth", () => {
+    process.env.PI_SWARM_DEPTH = "2";
     const f = fakePi();
     swarmSuite(f);
     expect(handlers.size).toBe(0);

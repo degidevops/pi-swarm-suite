@@ -1,11 +1,13 @@
 # Custom agents and roles
 
-**The lead agent builds the roles a project needs. The built-in agents are examples only.**
+**The lead agent builds the roles a project needs. For a one-off `swarm_delegate` task, the five built-in roles are ready to use with no setup; `swarm_team` and `swarm_workflow` need a project or inline role.**
 
-By default (`customRolesOnly: true`) the five built-ins (`reviewer`, `researcher`, `planner`, `oracle`, `worker`)
-and global agents in `~/.pi/agent/agents` are **not usable** by `swarm_delegate`, `swarm_team` or `swarm_workflow`.
-Before delegating, the lead defines each role it needs, for *this project*. Roles live in the project
-(`<project>/.pi/agents/<name>.md`), never globally.
+By default (`customRolesOnly: true`) global agents in `~/.pi/agent/agents` are **not usable** by any mode, and
+`swarm_team` / `swarm_workflow` refuse the five built-ins (`reviewer`, `researcher`, `planner`, `oracle`, `worker`)
+outright. `swarm_delegate` is the exception: it resolves a task's role in this order — project role
+(`<project>/.pi/agents/<name>.md`) → inline role (`role` + `tools`) → one of the five built-in examples (fixed
+toolset: read-only roles get `read, bash, grep, find, ls`; `worker` gets `read, edit, write, bash`) → error naming
+the project roles available. Project roles always override a built-in by name. A one-off `swarm_delegate` review or investigation can pass `agent: "reviewer"` (or another built-in) directly — no `swarm_agent` call is needed. Define a project role when the role will be reused or needs project-specific rules: roles live in the project, never globally.
 
 ## 1. `swarm_agent`: define a role (all three modes)
 
@@ -57,7 +59,7 @@ With `agent` as well, the inline text is appended to that role's prompt and `too
 ```json
 { "customRolesOnly": false }
 ```
-Built-ins and global agents then work directly; project roles still override them by name.
+Built-ins and global agents then work directly in every mode; project roles still override them by name.
 
 ## 3. Agent file format (what `swarm_agent` writes; you can also write it by hand)
 

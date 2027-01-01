@@ -116,13 +116,39 @@ export function prepareDelegateArgs(raw: unknown): unknown {
   const o = begin(raw);
   if (!o) return raw;
   alias(o, "tasks", ["task_list", "taskList", "jobs"]);
+  alias(o, "async", ["background"]);
+  alias(o, "resumeFrom", ["resume_from", "resume"]);
+  alias(o, "thinkingLevel", ["thinking_level", "thinking"]);
+  alias(o, "timeoutMinutes", ["timeout_minutes", "timeout"]);
+  alias(o, "showThinking", ["show_thinking"]);
+  alias(o, "task", ["guidance", "additional_guidance"]);
   eachObj(o, "tasks", (t) => {
     alias(t, "task", TASK_TEXT);
     alias(t, "agent", ["agent_name", "agentName", "name"]);
     coerce(t, ["tools"], asStringArray);
     coerce(t, ["worktree"], asBool);
   });
-  coerce(o, ["chain"], asBool);
+  coerce(o, ["chain", "async", "showThinking"], asBool);
+  coerce(o, ["timeoutMinutes"], asNumber);
+  coerce(o, ["resumeFrom", "thinkingLevel", "cwd", "task"], asString);
+  return o;
+}
+
+export function prepareWaitArgs(raw: unknown): unknown {
+  const o = begin(raw);
+  if (!o) return raw;
+  alias(o, "runId", ["run_id", "run", "id"]);
+  alias(o, "timeoutSec", ["timeout_sec", "timeoutSeconds", "timeout"]);
+  coerce(o, ["runId"], asString);
+  coerce(o, ["timeoutSec"], asNumber);
+  return o;
+}
+
+export function prepareCancelArgs(raw: unknown): unknown {
+  const o = begin(raw);
+  if (!o) return raw;
+  alias(o, "runId", ["run_id", "run", "id"]);
+  coerce(o, ["runId"], asString);
   return o;
 }
 
