@@ -14,7 +14,7 @@ import {
 } from "../src/core/delegate-runs.ts";
 import { discoverAgents } from "../src/core/agents.ts";
 import { Runtime } from "../src/runtime.ts";
-import { DEFAULT_CONFIG } from "../src/core/config.ts";
+import { DEFAULT_CONFIG, parseDelegateConfig } from "../src/core/config.ts";
 import { ctxFor, mkRepo, mkRuntime, readInvocations, text, wait } from "./helpers.ts";
 
 const tui = (cwd: string) => ({ cwd, mode: "tui", hasUI: true }) as never;
@@ -35,6 +35,22 @@ async function settled(runId: string) {
   if (!r) throw new Error(`no run ${runId}`);
   return r.settled;
 }
+
+describe("delegate context tool config", () => {
+  it("accepts a deduplicated allowlist or an empty list to opt out", () => {
+    expect(parseDelegateConfig({ contextTools: ["compress", "acp_status", "compress"] })).toEqual({
+      config: { contextTools: ["compress", "acp_status"] },
+      warnings: [],
+    });
+    expect(parseDelegateConfig({ contextTools: [] })).toEqual({ config: { contextTools: [] }, warnings: [] });
+  });
+
+  it.each(["compress", ["compress,edit"], ["compress", 42], [""]])("rejects invalid tool names in %j", (contextTools) => {
+    const parsed = parseDelegateConfig({ contextTools });
+    expect(parsed.config.contextTools).toBeUndefined();
+    expect(parsed.warnings.join(" ")).toMatch(/contextTools.*array/i);
+  });
+});
 
 describe("delegate ACP parity: background runs + artifacts", () => {
   it("interactive swarm_delegate returns a runId immediately and writes out.md/activity.jsonl/status.json", async () => {
@@ -127,6 +143,34 @@ describe("delegate ACP parity: nesting", () => {
     expect(tools).toContain("read");
     expect(tools).not.toContain("grep");
   }, 20000);
+
+  it("passes active context-management tools through to workers without widening to other tools", async () => {
+    const cwd = mkRepo();
+    const { rt, logFile } = mkRuntime(cwd);
+    rt.childToolLimit = () => ["read", "compress", "decompress", "search_context", "acp_status", "acp_delegate"];
+    await run(delegateTool(() => rt), { tasks: [{ task: "Inspect the project", role: "Read-only", tools: ["read"] }] }, ctxFor(cwd));
+    const tools = readInvocations(logFile)[0]?.tools?.split(",") ?? [];
+    expect(tools.sort()).toEqual(["acp_status", "compress", "decompress", "read", "search_context"]);
+  }, 20000);
+
+  it("does not add context tools when the configured list is empty", async () => {
+    const cwd = mkRepo();
+    const { rt, logFile } = mkRuntime(cwd, { delegate: { ...DEFAULT_CONFIG.delegate, contextTools: [] } });
+    rt.childToolLimit = () => ["read", "compress", "acp_delegate"];
+    await run(delegateTool(() => rt), { tasks: [{ task: "Inspect the project", role: "Read-only", tools: ["read"] }] }, ctxFor(cwd));
+    expect(readInvocations(logFile)[0]?.tools).toBe("read");
+  }, 20000);
+
+  it("preserves an explicit no-tools delegate task", async () => {
+    const cwd = mkRepo();
+    const { rt, logFile } = mkRuntime(cwd);
+    rt.childToolLimit = () => ["read", "compress"];
+    await run(delegateTool(() => rt), { tasks: [{ task: "Analyze the supplied text", role: "No tools", tools: [] }] }, ctxFor(cwd));
+    const inv = readInvocations(logFile)[0];
+    expect(inv?.tools).toBeUndefined();
+    expect(inv?.argv).toContain("--no-tools");
+  }, 20000);
+
   it("depth-1 delegate children get the extension + delegate tools, depth-2 children do not", async () => {
     const cwd = mkRepo();
     const { rt, logFile } = mkRuntime(cwd);
@@ -190,7 +234,7 @@ describe("delegate ACP parity: wait, cancel, timeouts", () => {
 
   it("idle timeout kills a silent run with reason idle-timeout", async () => {
     const cwd = mkRepo();
-    const { rt } = mkRuntime(cwd, { delegate: { idleTimeoutMin: 0.003, asyncTimeoutMin: 30, syncTimeoutMin: 5, maxDepth: 2, notifyIfRead: "skip", fleetShortcut: "" } });
+    const { rt } = mkRuntime(cwd, { delegate: { ...DEFAULT_CONFIG.delegate, idleTimeoutMin: 0.003 } });
     const tool = delegateTool(() => rt);
     const r = await run(tool, { tasks: [{ task: "SLEEP:5000", role: "You are a helper." }] }, tui(cwd));
     const summary = await settled(r.details.runId as string);

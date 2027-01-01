@@ -282,6 +282,7 @@ export default function swarmSuite(pi: ExtensionAPI): void {
     runtime.agents = discoverAgents(ctx.cwd, trusted);
     runtime.reloadAgents = () => discoverAgents(ctx.cwd, trusted);
     runtime.extPath = ownPath();
+    runtime.childToolLimit = () => (typeof pi.getActiveTools === "function" ? pi.getActiveTools() : activeTools);
     if (ctx.model) runtime.sessionModel = `${ctx.model.provider}/${ctx.model.id}`;
     runtime.onChange = refreshWidget;
     runtime.onJobDone = notifyJob;

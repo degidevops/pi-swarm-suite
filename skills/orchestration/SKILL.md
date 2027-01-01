@@ -32,7 +32,7 @@ swarm_agent({ action: "define", name: "auth-reviewer", description: "Reviews aut
 - If `swarm_agent define` fails twice with the same error, do not repeat it: use the inline form above and carry on.
 - A `reviewer` configured in `swarm.json` must be a project role whose reply's very last line is exactly `VERDICT: PASS` or `VERDICT: FAIL` (only a standalone final line counts; if no `reviewer` is set, a built-in read-only default reviewer is used).
 
-If other delegation tools are also installed (e.g. billion-context's `acp_delegate`), prefer the swarm tools: one `swarm_delegate` task with a built-in role (e.g. `agent: "reviewer"`) covers single-sub-agent use with no setup, and only the swarm tools add parallel batches, worktree isolation, scopes, gates, budget and resume. The `<swarm_orchestration>` system-prompt section tells the model this every session; run `/swarm doctor` to check for conflicts.
+If billion-context is installed, leave it enabled for context management. Prefer `swarm_delegate` for one to three independent tasks: use a built-in role for a one-off check, batch parallel tasks in one call, and set `worktree: true` on writing tasks. If the user explicitly names `acp_delegate` or another tool, honor that choice. `/swarm doctor` lists the active delegates.
 
 ## Rules
 1. Workers cannot see this conversation. Put full context, file scope and acceptance criteria in every task.

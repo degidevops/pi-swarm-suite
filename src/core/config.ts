@@ -15,7 +15,15 @@ export const DEFAULT_CONFIG: SwarmConfig = {
   customRolesOnly: true,
   reviewPolicy: "strict",
   mergePolicy: "stop",
-  delegate: { idleTimeoutMin: 5, asyncTimeoutMin: 30, syncTimeoutMin: 5, maxDepth: 2, notifyIfRead: "skip", fleetShortcut: "" },
+  delegate: {
+    idleTimeoutMin: 5,
+    asyncTimeoutMin: 30,
+    syncTimeoutMin: 5,
+    maxDepth: 2,
+    notifyIfRead: "skip",
+    fleetShortcut: "",
+    contextTools: ["compress", "decompress", "search_context", "acp_status", "acp_cache", "acp_read_original_image"],
+  },
   // N-3: idle residents may be woken for mail at most maxPerMate times per run,
   // and never more often than cooldownSec seconds apart.
   wake: { maxPerMate: 6, cooldownSec: 30 },
@@ -55,7 +63,7 @@ export function parseDelegateConfig(raw: unknown): { config: Partial<DelegateCon
   const warnings: string[] = [];
   const config: Partial<DelegateConfig> = {};
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    return { config, warnings: ["delegate must be an object { idleTimeoutMin?, asyncTimeoutMin?, syncTimeoutMin?, maxDepth?, notifyIfRead?, fleetShortcut? }"] };
+    return { config, warnings: ["delegate must be an object { idleTimeoutMin?, asyncTimeoutMin?, syncTimeoutMin?, maxDepth?, notifyIfRead?, fleetShortcut?, contextTools? }"] };
   }
   const r = raw as Record<string, unknown>;
   for (const k of ["idleTimeoutMin", "asyncTimeoutMin", "syncTimeoutMin"] as const) {
@@ -74,6 +82,11 @@ export function parseDelegateConfig(raw: unknown): { config: Partial<DelegateCon
   if (r.fleetShortcut !== undefined) {
     if (typeof r.fleetShortcut === "string") config.fleetShortcut = r.fleetShortcut.trim();
     else warnings.push("delegate.fleetShortcut must be a string");
+  }
+  if (r.contextTools !== undefined) {
+    if (Array.isArray(r.contextTools) && r.contextTools.every((t): t is string => typeof t === "string" && /^[a-zA-Z0-9_-]+$/.test(t))) {
+      config.contextTools = [...new Set(r.contextTools)];
+    } else warnings.push("delegate.contextTools must be an array of tool names");
   }
   return { config, warnings };
 }

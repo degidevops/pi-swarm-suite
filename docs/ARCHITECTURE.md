@@ -37,7 +37,7 @@ core: tasks (file-per-task, lock) · mailbox (JSONL) · journal (JSONL replay) �
 | `src/core/config.ts` | `parseConfig` — parses `swarm.json` including `preHooks`/`postHooks`. |
 | `src/core/agents.ts` | agent definitions: `BUILT_IN_AGENTS` (reviewer/researcher/planner/oracle/worker — **examples only** by default) + discovery of user (`~/.pi/agent/agents`) and project (`.pi/agents`, trusted only) files, later sources override by name; `serializeAgent`/`projectAgentsDirForWrite` back `swarm_agent`. `Runtime.resolveAgent` enforces `customRolesOnly` (only project roles usable) and re-reads files on every call. |
 | `src/core/prompt.ts` | model-visibility layer: `buildSwarmSection` (the `<swarm_orchestration>` prompt body), `detectCompetitorTools` (finds acp_delegate & friends in the active tool list), `summarizeCompetitors`, `SWARM_TOOL_NAMES`. |
-| `src/core/doctor.ts` | `/swarm doctor` report: active tools, competing delegate tools + per-package opt-out advice, agents by source, config, git, budget. |
+| `src/core/doctor.ts` | `/swarm doctor` report: active tools, other delegates and prompt preference, agents by source, config, git, budget. |
 | `src/core/monitor.ts` | `ActivityTracker` (event stream → phase: waiting/thinking/writing/tool/retrying/compacting), `assess()` (active/quiet/stalled, phase-aware thresholds), `describePhase`, `describeProbe`. Pure; clock injected. |
 | `src/core/worklog.ts` | `WorkLog` — per-worker live log `.pi/swarm/workers/<run>/<label>.log` (+ `.done` marker), `tailLog`, `pruneOldRuns`, status snapshot path for tmux. |
 | `src/core/tmux.ts` | `TmuxManager` — detached session `swarm-<project>`, `monitor` window + one viewer window per worker (`tail -F` until `.done`, then a shell in the worker's cwd). Argv-only, injectable exec, best-effort. |
@@ -61,7 +61,9 @@ core: tasks (file-per-task, lock) · mailbox (JSONL) · journal (JSONL replay) �
 | RPC worker | `pi --mode rpc --no-session` | team tasks | steer mid-run, clean abort, orderly shutdown (close stdin), auto-cancel of dialogs |
 
 ## Workers
-Each worker is a separate `pi` process (`--mode json -p --no-session`) so it has an isolated context window. Env `PI_SWARM_DEPTH` is incremented; the extension registers nothing when depth ≥ 1, so workers cannot spawn swarms. System prompt comes from the agent `.md` file via `--append-system-prompt <tempfile>`.
+Each worker runs in a separate Pi process with its own context. `PI_SWARM_DEPTH` increases for each child. Team children get teammate tools; delegate children below `delegate.maxDepth` get only the Swarm delegate tools. The agent's system prompt is passed via `--append-system-prompt <tempfile>`.
+
+For a delegate with an explicit non-empty tool list, `Runtime.run()` also adds names from `delegate.contextTools` that are active in the caller. The child Pi process must load the extension that registers those names. This does not add `acp_delegate` by default or change the team/workflow tool policy.
 
 ## Teammate tools (inside children)
 Team children get `PI_SWARM_TEAM_DIR`/`PI_SWARM_MATE` and `-e <this extension>`; at depth ≥ 1 the extension registers only `team_message`, `team_inbox`, `team_tasks`, `team_task_request` (and nothing else), guarded by a process-wide flag so `-e` plus an installed copy cannot double-register. A message to a teammate that is mid-task is picked up by the lead's 600 ms watcher and delivered with `steer`; otherwise it is injected into their next task prompt. Messages to `lead` surface in the run result / `action: inbox`.

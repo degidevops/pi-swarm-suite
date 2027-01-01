@@ -75,6 +75,7 @@ export interface DelegateConfig {
   notifyIfRead: "skip" | "always";
   /** Optional shortcut that opens the delegate fleet view; empty = none. */
   fleetShortcut: string;
+  contextTools: string[];
 }
 
 export interface SwarmConfig {

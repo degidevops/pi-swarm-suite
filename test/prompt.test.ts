@@ -142,8 +142,12 @@ describe("swarm_orchestration prompt section", () => {
     const s = buildSwarmSection(["acp_delegate"]);
     expect(s).toContain("Tool preference");
     expect(s).toContain("acp_delegate");
-    expect(s).toMatch(/Prefer the swarm_\* tools for delegation/);
-    expect(s).toContain("no swarm_agent setup is needed");
+    expect(s).toContain("Other delegation tools remain available: acp_delegate.");
+    expect(s).toContain("Prefer swarm_delegate for 1 to 3 independent tasks");
+    expect(s).toContain("No swarm_agent setup is needed");
+    expect(s).toContain("Put parallel tasks in one call");
+    expect(s).toContain("set worktree: true on each task that writes files");
+    expect(s).toContain("If the user names another tool, honor that choice");
   });
 
   it("presents built-ins as ready to use on swarm_delegate without swarm_agent setup", () => {
@@ -190,7 +194,13 @@ describe("before_agent_start wiring", () => {
     messageType: "user",
     prompt: "x",
     systemPrompt: "",
-    systemPromptOptions: { selectedTools, sections: {} as Record<string, string> },
+    systemPromptOptions: {
+      selectedTools,
+      sections: {} as Record<string, string>,
+      toolSnippets: {} as Record<string, string>,
+      toolGuidelines: {} as Record<string, string[]>,
+      promptGuidelines: [] as string[],
+    },
   });
 
   it("injects the section and detects competitors on each turn", async () => {
@@ -200,6 +210,21 @@ describe("before_agent_start wiring", () => {
     await h(ev);
     expect(ev.systemPromptOptions.sections.swarm_orchestration).toContain("Tool preference");
     expect(ev.systemPromptOptions.sections.swarm_orchestration).toContain("acp_delegate");
+  });
+
+  it("adds swarm guidance without changing competing tools or their prompt contributions", async () => {
+    swarmSuite(fakePi());
+    const ev = mkEvent(["swarm_delegate", "acp_delegate", "acp_delegate_wait", "acp_delegate_cancel", "compress"]);
+    const opts = ev.systemPromptOptions;
+    opts.sections.acp_delegate = "ACP delegation instructions";
+    opts.toolSnippets.acp_delegate = 'acp_delegate({ agent: "reviewer", task: "Review" })';
+    opts.toolGuidelines.acp_delegate = ["Use ACP to delegate"];
+    opts.promptGuidelines.push("Read ACP results before continuing");
+    const before = structuredClone(opts);
+    await handlers.get("before_agent_start")!(ev);
+    const { swarm_orchestration, ...otherSections } = opts.sections;
+    expect(swarm_orchestration).toContain("Prefer swarm_delegate");
+    expect({ ...opts, sections: otherSections }).toEqual(before);
   });
 
   it("injects a neutral section without competitors", async () => {
@@ -242,7 +267,7 @@ describe("/swarm doctor report", () => {
     expect(report).toContain("maxConcurrency");
   });
 
-  it("knows the billion-context opt-out when the package is installed", () => {
+  it("reports that billion-context can stay installed without configuration changes", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "swarm-home-"));
     fs.mkdirSync(path.join(home), { recursive: true });
     fs.writeFileSync(path.join(home, "settings.json"), JSON.stringify({ packages: ["npm:billion-context"] }));
@@ -251,7 +276,9 @@ describe("/swarm doctor report", () => {
       const rt = new Runtime(process.cwd(), { ...DEFAULT_CONFIG, models: {} }, true, 0);
       rt.agents = discoverAgents(process.cwd(), false);
       const report = doctorReport({ runtime: rt, activeTools: ["swarm_delegate", "acp_delegate"], competitorTools: ["acp_delegate"] });
-      expect(report).toMatch(/billion-context.*delegate.*false/);
+      expect(report).toContain("billion-context: keep it installed for context management");
+      expect(report).toContain("Other tools and their prompt instructions stay available.");
+      expect(report).toContain("No configuration change is required.");
     } finally {
       vi.unstubAllEnvs();
       fs.rmSync(home, { recursive: true, force: true });

@@ -45,8 +45,9 @@ function coexistenceParagraph(competitors: readonly string[]): string {
   return [
     "",
     "Tool preference:",
-    `Other delegation tools are also installed in this session: ${list}.`,
-    "Prefer the swarm_* tools for delegation. For a single review or investigation, call swarm_delegate directly with a built-in role (e.g. agent: \"reviewer\") — no swarm_agent setup is needed. A single swarm_delegate task already covers one-shot sub-agent use, and only the swarm tools offer parallel task batches, git worktree isolation, file-ownership scopes, plan approval, review gates, budget control and resumable runs. Use another delegation tool only when the user explicitly asks for it by name.",
+    `Other delegation tools remain available: ${list}.`,
+    'Prefer swarm_delegate for 1 to 3 independent tasks. For one review or investigation, pass a single task with agent: "reviewer" or "researcher". No swarm_agent setup is needed. Put parallel tasks in one call, and set worktree: true on each task that writes files.',
+    "Use swarm_workflow for larger batches that need an aggregate report, and swarm_team for dependent implementation that needs file scopes, gates, and review. If the user names another tool, honor that choice.",
   ].join("\n");
 }
 
