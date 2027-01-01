@@ -1,10 +1,10 @@
 # Fix report: why the model chose `acp_delegate` over the swarm tools
 
-> **Update (custom roles):** the built-in agents described below were a *cold-start* measure. Since the
-> `customRolesOnly` change they are examples only: the lead builds each project's roles with `swarm_agent`
-> (see [CUSTOM-AGENTS.md](CUSTOM-AGENTS.md)). The model-visibility fixes (prompt section, example snippets,
-> competitor detection) still apply; where this report says "built-in roles work with zero setup", that now
-> holds only with `"customRolesOnly": false`. Kept below as written for history.
+> **Current behavior:** `swarm_delegate` has five built-in fallback roles with no setup. Team and
+> workflow roles still use the [project role policy](CUSTOM-AGENTS.md). Keep billion-context installed:
+> Swarm adds preference guidance without changing `acp_delegate` or its system-prompt section. See the
+> [coexistence verification](PROPOSAL-delegate-acp-parity.md#81-coexistence-with-billion-context).
+> The original fix report follows.
 
 **Symptom.** With pi-swarm-suite and billion-context both installed, delegation requests were
 served by billion-context's `acp_delegate` instead of `swarm_delegate` / `swarm_team` /

@@ -285,12 +285,12 @@ export class Runtime {
    * (or replaces, when there is no base) the system prompt; `tools` replaces the tool allowlist.
    */
   inlineAgent(base: AgentDef | undefined, spec: { role?: string; tools?: string[]; tier?: Tier }, label: string): AgentDef | undefined {
-    if (!spec.role?.trim() && !spec.tools?.length && !spec.tier) return base;
+    if (!spec.role?.trim() && spec.tools === undefined && !spec.tier) return base;
     const role = spec.role?.trim();
     return {
       name: base?.name ?? label,
       description: base?.description ?? "inline role",
-      tools: spec.tools?.length ? spec.tools : base?.tools,
+      tools: spec.tools ?? base?.tools,
       model: base?.model,
       tier: spec.tier ?? base?.tier,
       systemPrompt: [base?.systemPrompt?.trim(), role].filter(Boolean).join("\n\n"),
@@ -498,8 +498,12 @@ export class Runtime {
 
     const requestedTools = opts.tools ?? opts.agent?.tools ?? this.config.workerTools;
     const limit = this.childToolLimit?.();
-    const baseTools = limit ? (requestedTools ?? limit).filter((tool) => limit.includes(tool)) : requestedTools;
-    const tier = opts.tier ?? opts.agent?.tier ?? pickTier(baseTools);
+    const limitedTools = limit ? (requestedTools ?? limit).filter((tool) => limit.includes(tool)) : requestedTools;
+    const contextTools = opts.delegate && limit && requestedTools?.length
+      ? this.config.delegate.contextTools.filter((tool) => limit.includes(tool))
+      : [];
+    const baseTools = limitedTools ? [...new Set([...limitedTools, ...contextTools])] : limitedTools;
+    const tier = opts.tier ?? opts.agent?.tier ?? pickTier(limitedTools);
     const model = opts.model ?? opts.agent?.model ?? this.config.models[tier] ?? this.config.models.worker ?? this.sessionModel;
     const childDepth = this.depth + 1;
     const canNest = opts.delegate === true && childDepth < this.config.delegate.maxDepth;

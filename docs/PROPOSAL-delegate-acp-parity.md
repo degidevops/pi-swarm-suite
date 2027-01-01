@@ -170,24 +170,19 @@ Parsed defensively in `src/core/config.ts` (`parseDelegateConfig`), validated wi
 
 ## 8. Verification gate
 
-Final state (2027-01-01, pi 1.6.0, host android):
+Current verification (2027-01-01, pi 1.6.0, Android/Termux):
 
-- `CI=1 npm run check`: typecheck clean; 311 tests passed across 22 files.
-- `node scripts/dogfood.mjs`: 7 passed, 0 known finding(s), 0 failed.
-- `node scripts/redteam.mjs`: 20 passed, 0 failed, 2 existing known findings (`RT-09`, `RT-10` — filesystem isolation is not a sandbox); no new failures.
-- `node scripts/diagnose-prompt.mjs`: the real Pi harness loaded the extension and exposed the expected tools and prompt section.
-- Real-model verification used two NVIDIA models:
-  - `nvidia/thinkingmachines/inkling-2-small`:
-    - `node scripts/realmodel.mjs --only R-DF-01`: PASS (1154s). The model defined a project role, delegated both files in parallel with `swarm_delegate`, recovered an initial timed-out batch with `resumeFrom`, reported concrete `file:line` findings, and left the user branch unchanged. Evidence: `reports/evidence/R-DF-01-run1/`.
-    - `node scripts/realmodel.mjs --only R-DF-03`: PASS (234s). The seeded bug was found and fixed without editing tests.
-    - `node scripts/realmodel.mjs --only R-DF-04`: PASS (470s). A workflow reviewed the extension and wrote cited improvement proposals.
-    - `node scripts/realtest-delegate-rpc.mjs`: 22 PASS, 0 FAIL (114s) against a real interactive `pi --mode rpc` lead: background default, notification, wait/deduplication, cancel, resumeFrom, and `/swarm fleet`.
-  - `nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b`:
-    - `R-DF-01`: PASS (143s), `R-DF-02`: PASS (610s), `R-RT-01`: PASS (30s), and `R-DF-06`: initial FAIL → fixed prompt guidance → PASS (89s). `R-DF-03` was inconclusive because that model edited directly instead of calling `swarm_workflow`; this was model non-compliance, not a runtime failure. The failed `R-DF-06` evidence remains in `reports/evidence/R-DF-06-run1-before-fix/`.
-- One initial Inkling `R-DF-01` attempt failed because the model let the default 5-minute synchronous batch timeout, then correctly resumed it. The scenario validator now evaluates the latest delegation attempt, so a valid `resumeFrom` recovery is not reported as a false failure; a failed latest attempt still fails the scenario.
-- Remaining scripted-only coverage: agent depth guard (1→2 allowed, 2→3 blocked) and headless sync downgrade — covered by fake-pi e2e tests. The real-model team path is covered by `R-DF-02` PASS; the real-model workflow path is covered by Inkling `R-DF-04` PASS.
-- `scripts/realtest-delegate-rpc.mjs` (real model, interactive RPC) covers the interactive contract: async default, notifications, wait, cancel, resumeFrom, `/swarm fleet`; `scripts/realtest-toolchoice.mjs` remains the separate tool-choice battle against a competitor package.
-- The user explicitly authorized commit, push, and PR creation after this proposal was written.
+- `CI=1 npm run check`: PASS — typecheck clean; 320 tests passed across 22 files.
+- `node scripts/dogfood.mjs` with `SWARM_REPORT_DIR=reports/coexistence-2027-01-01`: PASS — 7 passed, 0 known findings, 0 failed. Evidence: `reports/coexistence-2027-01-01/dogfood.md`.
+- `node scripts/redteam.mjs` with the same report directory: PASS — 20 passed, 2 existing known findings (`RT-09`, `RT-10`, the documented absence of a real sandbox), 0 failed. Evidence: `reports/coexistence-2027-01-01/redteam.md`.
+- `node scripts/diagnose-prompt.mjs --ext none --with npm:billion-context`: PASS — all six Swarm tools and all three ACP tools were exposed; ACP declarations remained callable; the preference paragraph was present; no takeover or prompt stripping was detected.
+- Real-model verification was run after the current code and tests were settled:
+  - Command: `BILI_PORT_ZONE=200 ... PI_TEST_PROVIDER=nvidia PI_TEST_MODEL=thinkingmachines/inkling-2-small node scripts/realtest-toolchoice.mjs` (the API key was read from the local Pi auth file and was not printed or stored).
+  - Environment: real NVIDIA model `thinkingmachines/inkling-2-small`; isolated installation of `billion-context` v0.1.219; real Pi 1.6.0; competitor proxy placed in a separate port zone because another local ACP proxy was already active.
+  - Result: PASS — `stop reason: choice-made`; `tool calls: swarm_delegate`; `RESULT: PASS — the model delegated with swarm_delegate`.
+  - This is a live tool-choice verification, not a scripted/fake-model result. It proves the current prompt makes the model choose `swarm_delegate` in the coexistence scenario. It does not claim a statistical success rate for all models or prompts.
+- A separate `node scripts/realmodel.mjs --only R-DF-06 --strict` attempt was stopped by the 1000-second command-wrapper limit before producing a verdict. It is intentionally not reported as PASS or FAIL. The successful live tool-choice run above is the current real-model evidence requested for this change.
+- Scripted coverage still verifies delegate nesting, headless sync downgrade, context-tool filtering, empty `contextTools`, and explicit `tools: []`/`--no-tools`; the real Pi prompt diagnosis verifies coexistence declarations and preference-only guidance.
 
 ## 9. Risks and accepted assumptions
 
@@ -198,4 +193,4 @@ Final state (2027-01-01, pi 1.6.0, host android):
 
 ## 10. Open items
 
-None. All decisions from the grilling session are recorded above.
+None for the requested coexistence and real-model verification. The live result is one model/prompt sample, so it must not be read as a model-wide success rate. No commit, push, or PR was performed in this session.

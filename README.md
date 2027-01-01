@@ -57,7 +57,7 @@ cross-session team lock; resident mail-wakes are capped and wake turns are read-
 
 **Model inheritance (v0.3.0):** workers default to the lead session's current model (also after a mid-session model switch) when neither the task, the agent, nor `swarm.json models.*` names one.
 
-**Model-visibility layer (v0.3.0):** the extension injects a `<swarm_orchestration>` section into the system prompt (mode routing, how to build project roles with `swarm_agent`, example calls, rules). When another delegation tool is also installed (billion-context's `acp_delegate`, pi-subagents, …) the section gains an explicit preference paragraph telling the model to use the swarm tools for delegation — detected live from the active tool list. Tool snippets are concrete call examples. `/swarm doctor` reports the whole environment: active tools, competing delegate tools with per-package opt-out advice, agents by source, config, git, budget.
+**Model-visibility layer:** `<swarm_orchestration>` explains when to use each mode, how to define roles, and how to call the tools. When another delegate is active, it recommends `swarm_delegate` for one-off tasks and parallel batches, with worktrees for writing tasks. `/swarm doctor` reports detected delegates, roles, configuration, and git and budget status.
 
 **Team mode additions:**
 - `team_task_add` — teammates create new pending tasks; lead approves/revises plans
@@ -73,7 +73,9 @@ cross-session team lock; resident mail-wakes are capped and wake turns are read-
 
 ## Coexistence with billion-context (and other delegate packages)
 
-You do NOT have to uninstall billion-context to use pi-swarm-suite: its compression stays useful and the swarm extension now competes for the model's attention on equal terms — dedicated prompt section, example-bearing tool snippets and built-in roles. `/swarm doctor` shows exactly which delegation tools are active and, if you still prefer to remove the overlap, how to turn the other one off (e.g. `"delegate": false` in billion-context's `~/.pi/agent/acp.json`).
+Keep billion-context installed for context management. Swarm recommends its own tools without hiding or blocking `acp_delegate` or changing its prompt instructions. An explicit request for `acp_delegate` still applies. Run `/swarm doctor` to see which delegate tools are active.
+
+Delegate workers with a non-empty tool list also receive the context tools listed in `delegate.contextTools` when those tools are active in the caller. The defaults are `compress`, `decompress`, `search_context`, `acp_status`, `acp_cache`, and `acp_read_original_image`. Set `"delegate": { "contextTools": [] }` in `swarm.json` to disable this addition. The child must load the extension that provides the tools.
 
 ## CI: live testing inside real pi
 
@@ -165,7 +167,7 @@ npm install
 npm run check                 # typecheck + tests (uses a scripted fake pi)
 pi install ./                 # or: pi -e ./src/index.ts to try it for one session
 ```
-Remove other orchestration packages first (`pi-subagents`, `pi-dynamic-workflows`, …) to avoid duplicate tools. Requires pi ≥ 1.4 (built against 1.6.0) and Node ≥ 22.
+Other delegation packages, including billion-context, can stay installed. Requires pi ≥ 1.4 (built against 1.6.0) and Node ≥ 22.
 
 ## Real-model shakedown
 Verified against `nvidia/nemotron-3.5-super-vl-120b-a12b` via `pi install ./`:

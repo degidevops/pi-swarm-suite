@@ -6,13 +6,7 @@ import { BUILT_IN_AGENTS } from "./agents.ts";
 import { summarizeCompetitors } from "./prompt.ts";
 import { formatUsd } from "./util.ts";
 
-/** Known packages that register their own delegation tools (advice shown by /swarm doctor). */
-const KNOWN_DELEGATE_PACKAGES: Record<string, string> = {
-  "billion-context": 'billion-context: set {"delegate": false} in ~/.pi/agent/acp.json (keeps compression), or `pi remove npm:billion-context`',
-  "billion-context-pi": 'billion-context-pi: set {"delegate": false} in ~/.pi/agent/acp.json (keeps compression), or `pi remove npm:billion-context-pi`',
-  "pi-subagents": "pi-subagents: `pi remove npm:pi-subagents` (swarm_delegate replaces it)",
-  "pi-dynamic-workflows": "pi-dynamic-workflows: `pi remove npm:pi-dynamic-workflows` (swarm_workflow replaces it)",
-};
+const KNOWN_DELEGATE_PACKAGES = ["billion-context", "pi-subagents", "pi-dynamic-workflows"];
 
 /** Package sources recorded in ~/.pi/agent/settings.json plus any -e installed packages. */
 function installedPackages(): string[] {
@@ -70,7 +64,7 @@ export function doctorReport(input: DoctorInput): string {
 
   const competitors = summarizeCompetitors(input.competitorTools);
   if (input.activeTools.length === 0) {
-    const pkgs = installedPackages().filter((p) => Object.keys(KNOWN_DELEGATE_PACKAGES).some((k) => p.includes(k)));
+    const pkgs = installedPackages().filter((p) => KNOWN_DELEGATE_PACKAGES.some((k) => p.includes(k)));
     if (pkgs.length) {
       out.push("");
       out.push(`other packages ${pkgs.join(", ")} — send one prompt, then run /swarm doctor again to see their tools`);
@@ -78,17 +72,10 @@ export function doctorReport(input: DoctorInput): string {
   } else if (competitors.length) {
     out.push("");
     out.push(`other delegate tools detected: ${competitors.join(", ")}`);
-    out.push("  The system prompt already tells the model to prefer the swarm tools for delegation.");
-    out.push("  To remove the overlap entirely (optional):");
-    const pkgs = installedPackages();
-    const advised = new Set<string>();
-    for (const [pkg, advice] of Object.entries(KNOWN_DELEGATE_PACKAGES)) {
-      if (pkgs.some((p) => p.includes(pkg)) && !advised.has(advice)) {
-        advised.add(advice);
-        out.push(`  - ${advice}`);
-      }
+    out.push("  The prompt prefers the swarm tools. Other tools and their prompt instructions stay available.");
+    if (installedPackages().some((p) => p.includes("billion-context"))) {
+      out.push("  billion-context: keep it installed for context management. No configuration change is required.");
     }
-    if (advised.size === 0) out.push("  - loaded via -e or another package manager: remove it from your pi settings");
   } else {
     out.push("other delegate tools: none — swarm tools are the only delegation path");
   }
@@ -108,7 +95,7 @@ export function doctorReport(input: DoctorInput): string {
       : "unlimited";
   out.push(`config         maxConcurrency=${c.maxConcurrency} · worktrees=${c.worktrees} · maxAttempts=${c.maxAttempts} · gates=${c.gates.length} · budget=${budgetTxt}`);
   const d = c.delegate;
-  out.push(`               delegate: idleTimeoutMin=${d.idleTimeoutMin} asyncTimeoutMin=${d.asyncTimeoutMin} syncTimeoutMin=${d.syncTimeoutMin} maxDepth=${d.maxDepth} notifyIfRead=${d.notifyIfRead} fleetShortcut=${d.fleetShortcut || "(none)"}`);
+  out.push(`               delegate: idleTimeoutMin=${d.idleTimeoutMin} asyncTimeoutMin=${d.asyncTimeoutMin} syncTimeoutMin=${d.syncTimeoutMin} maxDepth=${d.maxDepth} notifyIfRead=${d.notifyIfRead} fleetShortcut=${d.fleetShortcut || "(none)"} contextTools=${d.contextTools.join(",") || "(none)"}`);
   out.push(`               models: lead=${c.models.lead ?? "(default)"} worker=${c.models.worker ?? "(default)"} cheap=${c.models.cheap ?? "(default)"}`);
   const reviewTxt = c.reviewer
     ?? (c.reviewPolicy === "advisory"

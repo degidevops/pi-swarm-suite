@@ -22,7 +22,7 @@ const mate = process.env.PI_SWARM_MATE;
 const teamDir = process.env.PI_SWARM_TEAM_DIR;
 
 if (process.env.PI_FAKE_LOG) {
-  fs.appendFileSync(process.env.PI_FAKE_LOG, JSON.stringify({ mode, model, tools, depth: process.env.PI_SWARM_DEPTH, cwd: process.cwd(), mate, ext: flag("-e"), sys: sysFile ? fs.readFileSync(sysFile, "utf-8").slice(0, 40) : undefined, session: flag("--session"), thinking: flag("--thinking") }) + "\n");
+  fs.appendFileSync(process.env.PI_FAKE_LOG, JSON.stringify({ mode, model, tools, argv: argv.join(" "), depth: process.env.PI_SWARM_DEPTH, cwd: process.cwd(), mate, ext: flag("-e"), sys: sysFile ? fs.readFileSync(sysFile, "utf-8").slice(0, 40) : undefined, session: flag("--session"), thinking: flag("--thinking") }) + "\n");
 }
 
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");

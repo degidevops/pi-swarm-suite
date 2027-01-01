@@ -2,14 +2,17 @@
 /**
  * Headless prompt diagnosis for pi-swarm-suite — no API token needed.
  *
- * Runs `pi --mode json --no-session` with the extension loaded, waits for the system
- * message to be emitted, then kills pi and analyses what the model would actually see:
+ * Runs `pi --mode json --no-session` with the extension loaded and a tiny probe extension
+ * that captures the final provider request payload at `before_provider_request` (after
+ * context/forced-prompt projection) and exits before any network call. That payload is
+ * what the model would actually see:
  *
  *   1. the extension loads without crashing
  *   2. all six swarm tools are listed (with usable, non-double-prefixed snippets)
  *   3. the <swarm_orchestration> system-prompt section is injected
  *   4. other delegation tools present in the same session (e.g. billion-context's
- *      acp_delegate) are detected, and the preference paragraph is active
+ *      acp_delegate) are detected; the section prefers swarm while the competing
+ *      tool and its prompt contribution remain available
  *
  * The run is hermetic: pi gets an isolated config dir (PI_CODING_AGENT_DIR) that
  * contains only a mock provider definition, so no real API key and no pre-existing
@@ -56,9 +59,8 @@ if (ext !== "none" && !fs.existsSync(ext)) {
 
 /**
  * Mock chat provider definition. pi refuses to start without a model whose provider
- * has credentials; the system prompt is emitted before any LLM call and we kill pi
- * at that point, so the endpoint is never contacted (port 9 = discard, connection
- * refused instantly even if pi got further than expected).
+ * has credentials; the probe exits before any LLM call, so the endpoint is never
+ * contacted (port 9 = discard, connection refused instantly even if pi got further).
  */
 const MOCK_MODELS = `${JSON.stringify(
   {
@@ -76,8 +78,25 @@ const MOCK_MODELS = `${JSON.stringify(
   2,
 )}\n`;
 
+// Probe extension: captures the final provider request payload and exits before network I/O.
+const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-diagnose-probe-"));
+const probePath = path.join(probeDir, "probe.ts");
+const payloadFile = path.join(probeDir, "payload.json");
+fs.writeFileSync(
+  probePath,
+  `import * as fs from "node:fs";
+export default function (pi: any) {
+  pi.on("before_provider_request", (event: any) => {
+    const out = process.env.PI_DIAGNOSE_PAYLOAD;
+    if (out) fs.writeFileSync(out, JSON.stringify(event.payload ?? null));
+    process.exit(0);
+  });
+}
+`,
+);
+
 let cfgDir; // isolated pi config dir; removed on success, kept for inspection on failure
-const childEnv = { ...process.env, PI_OFFLINE: "1" };
+const childEnv = { ...process.env, PI_OFFLINE: "1", PI_DIAGNOSE_PAYLOAD: payloadFile };
 
 if (!keepConfig) {
   cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-diagnose-"));
@@ -95,7 +114,7 @@ if (!keepConfig) {
     });
     if (r.status !== 0) {
       console.error(`diagnose: ${label} failed:\n${(r.stderr || r.stdout || "(no output)").trim()}`);
-      fs.rmSync(cfgDir, { recursive: true, force: true });
+      cleanup();
       process.exit(1);
     }
   };
@@ -105,27 +124,55 @@ if (!keepConfig) {
   console.error("diagnose: --keep-config installs nothing — run `pi install` yourself first.");
 }
 
-const child = spawn("pi", ["--mode", "json", "--no-session", "--offline", ...extArgs, "-p", "diagnose"], {
+const child = spawn("pi", ["--mode", "json", "--no-session", "--offline", ...extArgs, "-e", probePath, "-p", "diagnose"], {
   cwd,
   stdio: ["ignore", "pipe", "pipe"],
   env: childEnv,
 });
 
-let sections = null;
-let sawTools = "";
-let buffer = "";
+let payload = null;
 let stderr = "";
 let reported = false;
 
-const timer = setTimeout(() => finish(1, "timed out waiting for the system prompt"), timeoutMs);
+const timer = setTimeout(() => finish(1, "timed out waiting for the provider request payload"), timeoutMs);
 
 function cleanup() {
-  if (!cfgDir) return;
-  try {
-    fs.rmSync(cfgDir, { recursive: true, force: true });
-  } catch {
-    /* best effort */
+  for (const dir of [cfgDir, probeDir]) {
+    if (!dir) continue;
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* best effort */
+    }
   }
+}
+
+function extractSystemText(p) {
+  if (!p || typeof p !== "object") return "";
+  const blockText = (b) => (typeof b === "string" ? b : typeof b?.text === "string" ? b.text : "");
+  if (typeof p.system === "string") return p.system;
+  if (Array.isArray(p.system)) return p.system.map(blockText).join("\n");
+  if (typeof p.systemInstruction === "string") return p.systemInstruction;
+  if (typeof p.instructions === "string") return p.instructions;
+  const msgs = Array.isArray(p.messages) ? p.messages : [];
+  const sys = msgs.find((m) => m?.role === "system");
+  if (!sys) return "";
+  if (typeof sys.content === "string") return sys.content;
+  if (Array.isArray(sys.content)) return sys.content.map(blockText).join("\n");
+  return "";
+}
+
+function parseSections(text) {
+  const out = {};
+  for (const m of text.matchAll(/<([a-z][a-z0-9_-]*)>\n?([\s\S]*?)<\/\1>/g)) out[m[1]] = m[2] ?? "";
+  return out;
+}
+
+function payloadToolNames(p) {
+  const tools = Array.isArray(p?.tools) ? p.tools : [];
+  return tools
+    .map((t) => (typeof t?.function?.name === "string" ? t.function.name : typeof t?.name === "string" ? t.name : null))
+    .filter((n) => typeof n === "string");
 }
 
 function report(code, reason) {
@@ -136,7 +183,7 @@ function report(code, reason) {
   const soft = [];
   const say = (s = "") => lines.push(s);
 
-  if (!sections) {
+  if (!payload) {
     say(`pi-swarm-suite prompt diagnosis — FAILED (${reason})`);
     say("");
     say("pi stderr (tail):");
@@ -146,13 +193,20 @@ function report(code, reason) {
     process.exit(1);
   }
 
+  const systemText = extractSystemText(payload);
+  const sections = parseSections(systemText);
+  const toolsBlock = sections.tools ?? "";
+  const rulesBlock = sections.rules ?? "";
+  const toolNames = payloadToolNames(payload);
+
   say("pi-swarm-suite prompt diagnosis — what the model sees");
   say("=====================================================");
-  say(`sections: ${Object.keys(sections).join(", ")}`);
+  say(`model: ${payload.model ?? "(unknown)"}`);
+  say(`request tools: ${toolNames.join(", ") || "(none)"}`);
+  say(`sections: ${Object.keys(sections).join(", ") || "(none)"}`);
   say("");
 
   // 1. swarm tools listed?
-  const toolsBlock = sawTools;
   const swarmTools = ["swarm_agent", "swarm_delegate", "swarm_delegate_wait", "swarm_delegate_cancel", "swarm_team", "swarm_workflow"];
   const missingTools = swarmTools.filter((t) => !new RegExp(`^- ${t}:`, "m").test(toolsBlock));
   if (missingTools.length) hard.push(`missing from <tools>: ${missingTools.join(", ")}`);
@@ -178,15 +232,21 @@ function report(code, reason) {
     if (!section.includes("reviewer")) hard.push("section does not mention the built-in agents");
   }
 
-  // 4. competitors?
-  const competitorRe = /(delegate|subagent|dispatch|spawn_?agent|agent_?team|crew)/i;
-  const listed = [...toolsBlock.matchAll(/^- ([a-z0-9_]+):/gim)].map((m) => m[1]);
-  const competitors = listed.filter((t) => !swarmTools.includes(t) && !/^(read|bash|edit|write)$/.test(t) && competitorRe.test(t));
+  // 4. competitors? Detect from the request tools and prompt section keys.
+  const competitorRe = /(delegate|subagent|sub_agent|dispatch|spawn_?agent|agent_?spawn|agent_?team|crew|swarm)/i;
+  const ownSections = new Set(["tools", "rules", "preamble", "swarm_orchestration"]);
+  const candidates = [...toolNames, ...Object.keys(sections).filter((k) => !ownSections.has(k))];
+  const competitors = [...new Set(candidates)].filter((t) => !swarmTools.includes(t) && !/^(read|bash|edit|write)$/.test(t) && competitorRe.test(t));
   say("");
   if (competitors.length) {
     say(`[!] other delegation tools active in this session: ${competitors.join(", ")}`);
     if (section && section.includes("Tool preference")) say("[ok] preference paragraph is active: the prompt tells the model to prefer the swarm tools");
     else hard.push("competitors present but the preference paragraph is missing");
+    const listedCompetitors = competitors.filter((c) => new RegExp(`^- ${c}:`, "m").test(toolsBlock));
+    if (listedCompetitors.length) say(`[ok] competing tools remain callable: ${listedCompetitors.join(", ")}`);
+    else soft.push("competitor was detected but its tool declaration is absent from <tools>");
+    if (section && /Other delegation tools remain available/.test(section)) say("[ok] preference-only coexistence guidance is active");
+    else hard.push("preference-only coexistence guidance is missing");
   } else {
     say("[ok] no competing delegation tools in this session");
   }
@@ -210,36 +270,29 @@ function report(code, reason) {
 
 function finish(code, reason) {
   clearTimeout(timer);
+  if (!reported) {
+    try {
+      if (fs.existsSync(payloadFile)) {
+        const raw = fs.readFileSync(payloadFile, "utf8");
+        if (raw.trim()) payload = JSON.parse(raw);
+      }
+    } catch {
+      /* report as no payload */
+    }
+  }
   child.kill("SIGKILL");
   report(code, reason);
 }
 
-child.stdout.on("data", (d) => {
-  if (sections) return;
-  buffer += d.toString();
-  const lines = buffer.split("\n");
-  buffer = lines.pop() ?? "";
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    try {
-      const ev = JSON.parse(line);
-      if (ev.type === "message_start" && ev.message?.role === "system") {
-        sections = ev.message.sections ?? {};
-        sawTools = sections.tools ?? "";
-        finish(0);
-        return;
-      }
-    } catch {
-      /* non-JSON noise */
-    }
-  }
+child.stdout.on("data", () => {
+  /* ignore JSON events; payload comes from the probe file */
 });
 child.stderr.on("data", (d) => {
   stderr += d.toString();
 });
 child.on("error", (e) => finish(1, `failed to start pi: ${e.message}`));
-child.on("close", () => {
-  if (!sections) finish(1, "pi exited before emitting the system prompt");
+child.on("close", (code) => {
+  finish(payload ? 0 : 1, `pi exited (${code}) before the provider request was built`);
 });
 
 const estTokens = (s) => Math.round(s.length / 4);
