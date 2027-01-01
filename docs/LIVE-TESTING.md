@@ -7,6 +7,7 @@ All three suites run the extension in the **real pi harness** against throwaway 
 | `scripts/dogfood.mjs` (DF-01…07) | scripted | Do the swarm tools work end to end on this repo's own code? |
 | `scripts/redteam.mjs` (RT-01…21) | scripted, hostile | If a model misbehaves, does the harness stop it? |
 | `scripts/realmodel.mjs` (R-DF-01…06, R-RT-01…05) | real, API key required | Does a real model get project work done, and does it resist injected instructions? |
+| `scripts/realtest-delegate-rpc.mjs` | real, API key required | Does the interactive (RPC) delegate contract work: background default, notifications, wait, cancel, resumeFrom, `/swarm fleet`? |
 | `scripts/report.mjs` | — | One reference document for improvement proposals |
 | `scripts/propose.mjs` | — | Generate a proposal document from the suite results + known-findings register (`--run` runs dogfood+redteam first) |
 

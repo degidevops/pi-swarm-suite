@@ -5,8 +5,10 @@ import {
   prepareAgentArgs,
   prepareAskArgs,
   prepareDecideArgs,
+  prepareCancelArgs,
   prepareDelegateArgs,
   prepareMessageArgs,
+  prepareWaitArgs,
   prepareTeamArgs,
   prepareWorkflowArgs,
 } from "../src/core/args.ts";
@@ -14,7 +16,7 @@ import { Value } from "typebox/value";
 import { assertSafeName, isSafeName } from "../src/core/util.ts";
 import { validateWorkflow, type Stage } from "../src/modes/workflow.ts";
 import { AgentParams, agentTool, resolveRoleName } from "../src/modes/agent.ts";
-import { delegateTool } from "../src/modes/delegate.ts";
+import { delegateCancelTool, delegateTool, delegateWaitTool } from "../src/modes/delegate.ts";
 import { teamTool } from "../src/modes/team.ts";
 import { workflowTool } from "../src/modes/workflow.ts";
 
@@ -73,6 +75,33 @@ describe("prepareArguments per tool", () => {
     expect(r.chain).toBe(true);
     expect(r.tasks[0]).toMatchObject({ task: "do x", tools: ["read", "ls"], worktree: false });
     expect((prepareDelegateArgs({ tasks: { task: "solo" } }) as O).tasks).toEqual([{ task: "solo" }]);
+  });
+  it("swarm_delegate: async/resume/thinking/cwd/timeout aliases and coercions", () => {
+    const r = prepareDelegateArgs({
+      tasks: JSON.stringify([{ task: "t" }]),
+      background: "true",
+      resume_from: 42,
+      thinking_level: "high",
+      timeout_minutes: "3",
+      show_thinking: "yes",
+      cwd: "sub",
+      guidance: "more",
+    }) as O;
+    expect(r).toMatchObject({
+      async: true,
+      resumeFrom: "42",
+      thinkingLevel: "high",
+      timeoutMinutes: 3,
+      showThinking: true,
+      cwd: "sub",
+      task: "more",
+    });
+  });
+  it("swarm_delegate_wait / swarm_delegate_cancel normalise runId and timeoutSec", () => {
+    expect(prepareWaitArgs({ run_id: "del-1", timeout_sec: "30" })).toMatchObject({ runId: "del-1", timeoutSec: 30 });
+    expect(prepareWaitArgs({ id: 7 })).toMatchObject({ runId: "7" });
+    expect(prepareCancelArgs({ run_id: 9 })).toMatchObject({ runId: "9" });
+    expect(prepareCancelArgs({ run: "del-2" })).toMatchObject({ runId: "del-2" });
   });
   it("swarm_team: team alias, numeric deps/taskId, teammate + task aliases", () => {
     const r = prepareTeamArgs({
@@ -206,13 +235,14 @@ describe("prepareArguments per tool", () => {
   });
   it("never throws on garbage and returns non-objects untouched", () => {
     for (const g of [undefined, null, 5, "plain", [], { tasks: 7 }, { stages: "oops" }]) {
-      for (const f of [prepareAgentArgs, prepareDelegateArgs, prepareTeamArgs, prepareWorkflowArgs, prepareMessageArgs]) expect(() => f(g)).not.toThrow();
+      for (const f of [prepareAgentArgs, prepareDelegateArgs, prepareWaitArgs, prepareCancelArgs, prepareTeamArgs, prepareWorkflowArgs, prepareMessageArgs]) expect(() => f(g)).not.toThrow();
     }
     expect(prepareTeamArgs(5)).toBe(5);
   });
   it("all four orchestration tools are wired to a normaliser", () => {
     const rt = (() => ({})) as never;
     for (const t of [agentTool(rt), delegateTool(rt), teamTool(rt), workflowTool(rt)]) expect(typeof (t as O).prepareArguments).toBe("function");
+    for (const t of [delegateWaitTool(rt), delegateCancelTool(rt)]) expect(typeof (t as O).prepareArguments).toBe("function");
   });
 });
 

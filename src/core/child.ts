@@ -5,6 +5,8 @@ import * as path from "node:path";
 export const DEPTH_ENV = "PI_SWARM_DEPTH";
 export const TEAM_DIR_ENV = "PI_SWARM_TEAM_DIR";
 export const MATE_ENV = "PI_SWARM_MATE";
+/** Max delegate nesting depth passed to children (delegate-only nesting; default 2). */
+export const DELEGATE_MAX_DEPTH_ENV = "PI_SWARM_DELEGATE_MAX_DEPTH";
 /** Test/advanced override: path to an alternative pi executable or .js/.mjs script. */
 export const BIN_ENV = "PI_SWARM_PI_BIN";
 
@@ -22,6 +24,8 @@ export interface ChildSpec {
   envFilter?: EnvFilter;
   /** When set, the child pi persists its session under this directory (ROADMAP #3). */
   sessionDir?: string;
+  /** Concrete pi session file to resume (delegate resumeFrom); takes precedence over sessionDir. */
+  sessionFile?: string;
   /** Interactive (tui) children only: trust project-local resources without asking. */
   approve?: boolean;
 }
@@ -99,7 +103,9 @@ export async function prepareChild(mode: "json" | "rpc" | "tui", spec: ChildSpec
   // "tui" = no --mode flag: a real interactive pi that needs a terminal (a tmux window).
   const args = mode === "json" ? ["--mode", "json", "-p"] : mode === "rpc" ? ["--mode", "rpc"] : [];
   if (mode === "tui") args.push(spec.approve ? "--approve" : "--no-approve");
-  if (spec.sessionDir) {
+  if (spec.sessionFile) {
+    args.push("--session", spec.sessionFile);
+  } else if (spec.sessionDir) {
     args.push("--session-dir", spec.sessionDir);
   } else {
     args.push("--no-session");
@@ -107,6 +113,7 @@ export async function prepareChild(mode: "json" | "rpc" | "tui", spec: ChildSpec
   if (spec.model) args.push("--model", spec.model);
   if (spec.thinking) args.push("--thinking", spec.thinking);
   if (spec.tools?.length) args.push("--tools", spec.tools.join(","));
+  else if (spec.tools) args.push("--no-tools");
   if (spec.extPath) args.push("-e", spec.extPath);
 
   let tmpDir: string | undefined;

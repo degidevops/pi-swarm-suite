@@ -21,6 +21,8 @@ export interface WorkerOptions {
   envFilter?: EnvFilter;
   /** Session directory for workers that persist across sessions (ROADMAP #3). */
   sessionDir?: string;
+  /** Concrete pi session file to resume (delegate resumeFrom). */
+  sessionFile?: string;
   /** Resident mode: the process stays alive after a task and runs further tasks via `turn()`. `task` is unused. */
   persistent?: boolean;
   onUsage?: (delta: Partial<Usage>) => void;
@@ -127,16 +129,24 @@ export async function runWorkerProcess(opts: WorkerOptions): Promise<WorkerResul
   const col = new Collector(opts.onUsage, opts.onProgress);
   let stderr = "";
   let aborted = false;
+  let settledByGrace = false;
+  /** A child that reported the end of its turn but lingers (EOF or settled-but-not-exited grace). */
+  const SETTLED_GRACE_MS = 5000;
+  const EOF_GRACE_MS = 2000;
   try {
     const outcome = await new Promise<{ code: number | null; spawnError?: Error }>((resolve) => {
       let buffer = "";
       let settled = false;
       let killTimer: ReturnType<typeof setTimeout> | undefined;
+      let graceTimer: ReturnType<typeof setTimeout> | undefined;
+      let eofTimer: ReturnType<typeof setTimeout> | undefined;
       let proc: ReturnType<typeof spawn>;
       const done = (v: { code: number | null; spawnError?: Error }) => {
         if (settled) return;
         settled = true;
         if (killTimer) clearTimeout(killTimer);
+        if (graceTimer) clearTimeout(graceTimer);
+        if (eofTimer) clearTimeout(eofTimer);
         opts.signal?.removeEventListener("abort", abort);
         resolve(v);
       };
@@ -145,12 +155,22 @@ export async function runWorkerProcess(opts: WorkerOptions): Promise<WorkerResul
         proc?.kill("SIGTERM");
         killTimer = setTimeout(() => proc?.kill("SIGKILL"), 5000);
       };
+      // Settled-but-not-exited grace: the child finished its turn (agent_end) but the process lingers.
+      const armGrace = (ms: number) => {
+        if (settled || graceTimer) return;
+        graceTimer = setTimeout(() => {
+          settledByGrace = true;
+          proc?.kill("SIGTERM");
+          killTimer = setTimeout(() => proc?.kill("SIGKILL"), 2000);
+        }, ms);
+      };
       const line = (raw: string) => {
         if (!raw.trim()) return;
         try {
           const ev = JSON.parse(raw);
           opts.onEvent?.(ev);
           col.feed(ev);
+          if (isObj(ev) && (ev.type === "agent_end" || ev.type === "agent_settled")) armGrace(SETTLED_GRACE_MS);
         } catch {
           /* non-JSON noise */
         }
@@ -165,6 +185,15 @@ export async function runWorkerProcess(opts: WorkerOptions): Promise<WorkerResul
         const lines = buffer.split("\n");
         buffer = lines.pop() ?? "";
         for (const l of lines) line(l);
+      });
+      // EOF grace: stdout closed but the process has not exited yet.
+      proc.stdout?.on("end", () => {
+        if (settled || eofTimer) return;
+        eofTimer = setTimeout(() => {
+          settledByGrace = true;
+          proc?.kill("SIGTERM");
+          killTimer = setTimeout(() => proc?.kill("SIGKILL"), 2000);
+        }, EOF_GRACE_MS);
       });
       proc.stderr?.on("data", (d) => {
         stderr += d.toString();
@@ -185,7 +214,7 @@ export async function runWorkerProcess(opts: WorkerOptions): Promise<WorkerResul
     if (aborted) return { ...result, status: "aborted", error: "aborted" };
     if (outcome.spawnError) return { ...result, error: `spawn failed: ${outcome.spawnError.message}` };
     if (col.lastError) return { ...result, error: col.lastError };
-    if (outcome.code !== 0) return { ...result, error: tail(stderr.trim(), 600) || `exit code ${outcome.code}` };
+    if (outcome.code !== 0 && !settledByGrace) return { ...result, error: tail(stderr.trim(), 600) || `exit code ${outcome.code}` };
     if (!col.lastText.trim()) return { ...result, error: "worker produced no output" };
     return { ...result, status: "ok" };
   } finally {

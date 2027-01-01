@@ -9,13 +9,13 @@ One extension: `swarm_agent` defines the roles, three tools run them. Pick by ta
 
 | Situation | Tool |
 |---|---|
-| 1–3 quick, self-contained checks or isolated edits (narrow scope, synchronous) | `swarm_delegate` (parallel; `chain: true` for a pipeline) |
+| 1–3 quick, self-contained checks or isolated edits (narrow scope) | `swarm_delegate` (parallel; `chain: true` for a pipeline) |
 | Multi-file audits, batch investigations (>3 items), or fan-out requiring an aggregated report | `swarm_workflow` (Stage 1: `fanout`, Stage 2: `single` / reduce; `background: true`) |
 | Dependent tasks, modules built in order, code that must be merged | `swarm_team` (`background: true` in interactive sessions) |
 | One small task | Do it yourself; do not spawn workers |
 
-## Roles: you build them, per project
-There are no ready-made roles to pick from. The built-ins (`reviewer`, `researcher`, `planner`, `oracle`, `worker`) are **examples only** and are refused by the swarm tools (unless `swarm.json` sets `customRolesOnly: false`). Before delegating, define each role the task needs:
+## Roles: built-in fallback for one-off delegate, project roles for reuse
+`swarm_delegate` can use the built-ins (`reviewer`, `researcher`, `planner`, `oracle`, `worker`) with no setup: pass `agent: "reviewer"` directly. `swarm_team` and `swarm_workflow` refuse built-ins. Resolution order on `swarm_delegate`: project role > inline `role`+`tools` > built-in > error. Define a project role with `swarm_agent` when the role will be reused or needs project-specific rules; project roles always win:
 
 ```
 swarm_agent({ action: "define", name: "auth-reviewer", description: "Reviews auth code",
@@ -27,10 +27,12 @@ swarm_agent({ action: "define", name: "auth-reviewer", description: "Reviews aut
 - Tool menu: read-only = `read, grep, find, ls`; `bash` runs checks but can also write files, so omit it for a hard read-only role; add `edit, write` for roles that change code (and isolate them: `worktree: true` or `swarm_team`).
 - `swarm_agent action="list"` shows this project's roles (reuse before duplicating); `action="examples"` shows the example roles; `from: "reviewer"` copies one as a starting point; `overwrite: true` replaces a role; `action="remove"` deletes one.
 - One-off role, no file: `swarm_delegate` task `role: "<system prompt>"` + `tools: [...]`; `swarm_team` teammate or `swarm_workflow` stage `systemPrompt: "<system prompt>"` + `tools: [...]` (with `agent` too, the text is appended to that role). Still a custom role you write for the task, not a built-in.
+- Handoff contract: every task states objective, boundaries (what not to touch) and the expected output format; a worker cannot see this conversation.
+- `swarm_delegate` runs in the background in interactive sessions (`async: false` forces sync; one-shot `pi -p` is always sync): collect with `swarm_delegate_wait`, stop with `swarm_delegate_cancel`, retry a failed/cancelled run with `resumeFrom` (reuses its saved session). Results land under `.pi/swarm/delegate/<runId>/` (`out.md`, `activity.jsonl`, `status.json`). Delegate workers may delegate further up to `delegate.maxDepth` (default 2) without expanding their tool permissions; `swarm_team`/`swarm_workflow`/`swarm_agent` stay lead-only.
 - If `swarm_agent define` fails twice with the same error, do not repeat it: use the inline form above and carry on.
 - A `reviewer` configured in `swarm.json` must be a project role whose reply's very last line is exactly `VERDICT: PASS` or `VERDICT: FAIL` (only a standalone final line counts; if no `reviewer` is set, a built-in read-only default reviewer is used).
 
-If other delegation tools are also installed (e.g. billion-context's `acp_delegate`), prefer the swarm tools: one `swarm_delegate` task covers single-sub-agent use, and only the swarm tools add parallel batches, worktree isolation, scopes, gates, budget and resume. The `<swarm_orchestration>` system-prompt section tells the model this every session; run `/swarm doctor` to check for conflicts.
+If other delegation tools are also installed (e.g. billion-context's `acp_delegate`), prefer the swarm tools: one `swarm_delegate` task with a built-in role (e.g. `agent: "reviewer"`) covers single-sub-agent use with no setup, and only the swarm tools add parallel batches, worktree isolation, scopes, gates, budget and resume. The `<swarm_orchestration>` system-prompt section tells the model this every session; run `/swarm doctor` to check for conflicts.
 
 ## Rules
 1. Workers cannot see this conversation. Put full context, file scope and acceptance criteria in every task.
@@ -54,6 +56,7 @@ If other delegation tools are also installed (e.g. billion-context's `acp_delega
 - `/swarm attach [team]` — list attachable teams or show a team's workers + jobs
 - `/swarm tail <team> [taskId]` — tail transcript or list sessions
 - `/swarm cost` — per-agent cost breakdown
+- `/swarm fleet [show|cancel] [runId]` — list background delegate runs, show their artifacts, cancel one
 
 ## swarm_team flow
 1. `action: "create"` with `teammates` and `tasks`. Task ids are "1", "2", … in order; `deps` reference earlier ids. Add `plan: true` to risky tasks.

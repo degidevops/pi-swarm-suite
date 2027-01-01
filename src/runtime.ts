@@ -5,7 +5,9 @@ import { RpcWorker } from "./core/rpc.ts";
 import { TmuxWorker } from "./core/tmux-worker.ts";
 import { setPresence } from "./core/presence.ts";
 import type { ResidentWorker } from "./core/worker.ts";
-import { MATE_ENV, TEAM_DIR_ENV } from "./core/child.ts";
+import { BUILT_IN_AGENTS } from "./core/agents.ts";
+import { DELEGATE_MAX_DEPTH_ENV, MATE_ENV, TEAM_DIR_ENV } from "./core/child.ts";
+import type { DelegateRunSummary } from "./core/delegate-runs.ts";
 import {
   writeTeamRunning, removeTeamRunning,
   writeWorkerState, removeWorkerState,
@@ -27,6 +29,8 @@ import * as fs from "node:fs";
 
 /** Tools the messaging extension adds inside team children; they must survive a `--tools` allowlist. */
 export const CHILD_TOOL_NAMES = ["team_message", "team_ask", "team_inbox", "team_tasks", "team_task_request", "team_directory", "team_decide", "team_decisions"];
+/** Delegate-only nesting: tools a child may call while child depth < delegate.maxDepth (never team/workflow/agent). */
+export const DELEGATE_TOOL_NAMES = ["swarm_delegate", "swarm_delegate_wait", "swarm_delegate_cancel"];
 const READ_ONLY = new Set(["read", "grep", "find", "ls"]);
 
 /** Read-only agents are routed to the cheap model tier automatically. */
@@ -65,6 +69,7 @@ export interface WorkerInfo {
 
 export interface RunOptions {
   label: string;
+  delegate?: true;
   task: string;
   agent?: AgentDef;
   model?: string;
@@ -82,6 +87,12 @@ export interface RunOptions {
   teamName?: string;
   /** When set, the worker pi persists its session under this directory (ROADMAP #3). */
   sessionDir?: string;
+  /** Concrete pi session file to resume (delegate resumeFrom). */
+  sessionFile?: string;
+  /** Per-worker raw event hook (delegate activity log / idle watchdog). */
+  onEvent?: (ev: unknown) => void;
+  /** Per-worker stderr hook (delegate activity watchdog). */
+  onStderr?: (chunk: string) => void;
   /**
    * Resident worker key (e.g. "team/mate"). The first call starts a long-lived pi in `cwd`; later calls with the
    * same key run their task in that SAME process (context, tmux window and working directory carry over).
@@ -121,8 +132,11 @@ export class Runtime {
   extPath?: string;
   /** Model of the parent session ("provider/id"); workers fall back to it when nothing else is configured. */
   sessionModel?: string;
+  childToolLimit?: () => readonly string[];
   onChange: () => void = () => undefined;
   onJobDone: (job: Job) => void = () => undefined;
+  /** Fired when a background delegate run settles (wired by the extension to notify the lead). */
+  onDelegateDone: (run: DelegateRunSummary) => void = () => undefined;
   /** Fired when a worker goes quiet, is killed as stalled, recovers, or a team supervision event fires (checkpoint/anomaly). The extension forwards it to the user and the lead agent — waking the lead when `wake` is set (supervision design, SPEC.md Step 2). */
   onAlert: (a: { kind: "quiet" | "stalled" | "recovered" | "message" | "supervision"; label: string; text: string; urgent?: boolean; wake?: boolean }) => void = () => undefined;
   private shutdown = new AbortController();
@@ -201,8 +215,10 @@ export class Runtime {
    * and global user agents are examples, and a missing agent is an error — the lead must define the role first
    * with swarm_agent (or pass an inline role on swarm_delegate, signalled by opts.inlineRole).
    */
-  resolveAgent(name: string | undefined, opts: { inlineRole?: boolean } = {}): AgentDef | undefined {
+  resolveAgent(name: string | undefined, opts: { inlineRole?: boolean; allowBuiltin?: boolean } = {}): AgentDef | undefined {
     const strict = this.config.customRolesOnly;
+    // D3: swarm_delegate may fall back to the 5 built-in example roles; team/workflow stay strict.
+    const builtinOk = opts.allowBuiltin === true;
     if (!name) {
       if (strict && !opts.inlineRole) {
         throw new Error(
@@ -214,16 +230,22 @@ export class Runtime {
       return undefined;
     }
     this.refreshAgents();
-    const a = this.agents.get(name);
+    let a = this.agents.get(name);
+    if (strict && builtinOk && a?.source !== "project") {
+      if (opts.inlineRole) return undefined;
+      a = BUILT_IN_AGENTS.find((role) => role.name === name) ?? a;
+    }
     if (!a) {
       throw new Error(
         `Unknown agent "${name}". Project agents: ${this.projectAgentNames().join(", ") || "(none yet)"}. ` +
           (strict
-            ? `Define it first: swarm_agent({ action: "define", name: "${name}", description, tools, prompt }). Use swarm_agent action="examples" to see example roles.`
+            ? builtinOk
+              ? `Built-in fallbacks for swarm_delegate: reviewer, researcher, planner, oracle, worker. Define it first: swarm_agent({ action: "define", name: "${name}", description, tools, prompt }).`
+              : `Define it first: swarm_agent({ action: "define", name: "${name}", description, tools, prompt }). Use swarm_agent action="examples" to see example roles.`
             : `Built-ins (reviewer, researcher, planner, oracle, worker) always work; define your own with swarm_agent or a .md file in .pi/agents. See docs/CUSTOM-AGENTS.md.`),
       );
     }
-    if (strict && a.source !== "project") {
+    if (strict && a.source !== "project" && !(builtinOk && a.source === "builtin")) {
       throw new Error(
         `Agent "${name}" is a ${a.source === "builtin" ? "built-in example" : "global user agent"}, not a project role. ` +
           `This project requires roles you define for it: swarm_agent({ action: "define", name: "${name}", from: "${name}", ... }) ` +
@@ -474,10 +496,19 @@ export class Runtime {
     const signals = [this.signal, opts.signal, ctl.signal].filter((s): s is AbortSignal => s !== undefined);
     const signal = signals.length === 1 ? (signals[0] as AbortSignal) : AbortSignal.any(signals);
 
-    const baseTools = opts.tools ?? opts.agent?.tools ?? this.config.workerTools;
+    const requestedTools = opts.tools ?? opts.agent?.tools ?? this.config.workerTools;
+    const limit = this.childToolLimit?.();
+    const baseTools = limit ? (requestedTools ?? limit).filter((tool) => limit.includes(tool)) : requestedTools;
     const tier = opts.tier ?? opts.agent?.tier ?? pickTier(baseTools);
     const model = opts.model ?? opts.agent?.model ?? this.config.models[tier] ?? this.config.models.worker ?? this.sessionModel;
-    const tools = baseTools && opts.team ? [...new Set([...baseTools, ...CHILD_TOOL_NAMES])] : baseTools;
+    const childDepth = this.depth + 1;
+    const canNest = opts.delegate === true && childDepth < this.config.delegate.maxDepth;
+    const delegateTools = canNest ? DELEGATE_TOOL_NAMES.filter((tool) => !limit || limit.includes(tool)) : [];
+    const tools = baseTools && [...new Set([
+      ...baseTools.filter((tool) => !DELEGATE_TOOL_NAMES.includes(tool)),
+      ...(opts.team ? CHILD_TOOL_NAMES : []),
+      ...delegateTools,
+    ])];
 
     const wopts = {
       label: opts.label,
@@ -489,8 +520,12 @@ export class Runtime {
       tools,
       signal,
       depth: this.depth,
-      extPath: opts.team || this.tmux.enabled ? this.extPath : undefined,
-      env: opts.team ? { [TEAM_DIR_ENV]: opts.team.dir, [MATE_ENV]: opts.team.mate } : undefined,
+      sessionFile: opts.sessionFile,
+      extPath: opts.team || this.tmux.enabled || canNest ? this.extPath : undefined,
+      env: {
+        ...(opts.team ? { [TEAM_DIR_ENV]: opts.team.dir, [MATE_ENV]: opts.team.mate } : {}),
+        [DELEGATE_MAX_DEPTH_ENV]: canNest ? String(this.config.delegate.maxDepth) : "0",
+      },
       envFilter: this.config.workerEnv, // RT-16: workers inherit only the allowlisted env
       onUsage: (d: Partial<Usage>) => {
         this.ledger.add(d, { label: opts.label, model });
@@ -514,6 +549,7 @@ export class Runtime {
         this.emitChange();
       },
       onEvent: (ev: unknown) => {
+        opts.onEvent?.(ev);
         const before = info.tracker.phase;
         info.tracker.feed(ev);
         log.event(ev);
@@ -525,7 +561,10 @@ export class Runtime {
           this.emitChange();
         } else if (info.tracker.phase !== before) this.emitChange();
       },
-      onStderr: (chunk: string) => log.stderr(chunk),
+      onStderr: (chunk: string) => {
+        opts.onStderr?.(chunk);
+        log.stderr(chunk);
+      },
       sessionDir: opts.sessionDir,
     };
 
